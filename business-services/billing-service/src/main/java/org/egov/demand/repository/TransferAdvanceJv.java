@@ -40,10 +40,13 @@ public final class TransferAdvanceJv {
     public static final class Part {
         public final String consumerCode;
         public final BigDecimal amount;
+        /** The receipt the advance was taken on (BMC 17-11-2026), or null when emarket-v1 could not find it. */
+        public final String receiptNo;
 
-        Part(String consumerCode, BigDecimal amount) {
+        Part(String consumerCode, BigDecimal amount, String receiptNo) {
             this.consumerCode = consumerCode;
             this.amount = amount;
+            this.receiptNo = receiptNo;
         }
     }
 
@@ -125,7 +128,10 @@ public final class TransferAdvanceJv {
                 BigDecimal a = amount.decimalValue().setScale(2, RoundingMode.HALF_UP);
                 if (a.signum() <= 0)
                     return null;
-                parts.add(new Part(code.asText().trim(), a));
+                JsonNode receipt = s.get("receiptNo");
+                String receiptNo = receipt == null || receipt.isNull() || receipt.asText().trim().isEmpty()
+                        ? null : receipt.asText().trim();
+                parts.add(new Part(code.asText().trim(), a, receiptNo));
                 sum = sum.add(a);
             }
             if (parts.isEmpty() || sum.compareTo(carried) != 0)
@@ -137,20 +143,36 @@ public final class TransferAdvanceJv {
     }
 
     /**
-     * The JV's collection-table rows: Dr 350410215 per source (old licence reference), Cr 350410215 for the whole
-     * amount (new licence reference). Every row carries the new demand's id, the demand's dimensions and dates, and the
-     * transfer's application number as document header: a demand's sequence number shares its number space with
-     * migrated receipt numbers, and collection-table readers find a receipt by that header.
+     * The JV's collection-table rows, one balanced document per receipt the advance was taken on (BMC 17-11-2026):
+     * Dr 350410215 for each part of that receipt (old licence reference), Cr 350410215 for their sum (new licence
+     * reference), all headed by the receipt number. A part with no receipt goes into a document headed by the
+     * transfer's application number, as before. Every row carries the new demand's id and the demand's dimensions and
+     * dates. The JV's own report types keep it out of every reader that looks a receipt up by its number.
      */
     static List<FiReport> rows(Demand demand, Plan plan, Long postingDate, String fund, String fundCenter,
                                String businessArea, String functionalArea) {
         List<FiReport> rows = new ArrayList<>();
         long now = System.currentTimeMillis();
-        for (Part p : plan.parts)
-            rows.add(row(demand, "40", p.consumerCode, p.amount, plan.applicationNo, postingDate, fund, fundCenter,
-                    businessArea, functionalArea, now));
-        rows.add(row(demand, "50", demand.getConsumerCode(), plan.amount, plan.applicationNo, postingDate, fund,
-                fundCenter, businessArea, functionalArea, now));
+        Map<String, List<Part>> byHeader = new java.util.LinkedHashMap<>();
+        for (Part p : plan.parts) {
+            String header = p.receiptNo != null ? p.receiptNo : plan.applicationNo;
+            List<Part> group = byHeader.get(header);
+            if (group == null) {
+                group = new ArrayList<>();
+                byHeader.put(header, group);
+            }
+            group.add(p);
+        }
+        for (Map.Entry<String, List<Part>> e : byHeader.entrySet()) {
+            BigDecimal credit = BigDecimal.ZERO;
+            for (Part p : e.getValue()) {
+                rows.add(row(demand, "40", p.consumerCode, p.amount, e.getKey(), postingDate, fund, fundCenter,
+                        businessArea, functionalArea, now));
+                credit = credit.add(p.amount);
+            }
+            rows.add(row(demand, "50", demand.getConsumerCode(), credit, e.getKey(), postingDate, fund,
+                    fundCenter, businessArea, functionalArea, now));
+        }
         return rows;
     }
 

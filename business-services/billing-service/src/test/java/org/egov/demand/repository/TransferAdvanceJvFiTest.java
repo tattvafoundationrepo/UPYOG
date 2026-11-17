@@ -239,6 +239,62 @@ public class TransferAdvanceJvFiTest {
         assertEquals(render(plain.demandRows), render(r.demandRows));
     }
 
+    // ------------------------------------------------- BMC 17-11-2026: headed by the receipt the advance was taken on
+
+    static Map<String, Object> part(String code, Object amount, String receiptNo) {
+        Map<String, Object> p = part(code, amount);
+        p.put("receiptNo", receiptNo);
+        return p;
+    }
+
+    /** Dr minus Cr per header: every document must balance on its own. */
+    static Map<String, BigDecimal> netByHeader(List<FiReport> rows) {
+        Map<String, BigDecimal> net = new TreeMap<>();
+        for (FiReport r : rows)
+            net.merge(r.getDocumentHeaderText(),
+                    "40".equals(r.getPostingKey()) ? r.getCollectionAmount() : r.getCollectionAmount().negate(), BigDecimal::add);
+        return net;
+    }
+
+    @Test
+    public void oneReceipt_theJvIsHeadedByThatReceipt() {
+        Captured r = save(demand("r-1", marker(APP, Arrays.asList(part(OLD, 2548.80, "MARKET/26-27/000345"))),
+                line(ADV, "-2548.80", "350410215")));
+        assertEquals(2, r.collectionRows.size());
+        for (FiReport row : r.collectionRows)
+            assertEquals("MARKET/26-27/000345", row.getDocumentHeaderText());
+        assertEquals("{MARKET/26-27/000345=0.00}", netByHeader(r.collectionRows).toString());
+        assertTrue(r.demandRows.isEmpty());
+    }
+
+    @Test
+    public void twoReceipts_oneBalancedDocumentEach() {
+        Captured r = save(demand("r-2", marker(APP, Arrays.asList(part(OLD, 300, "R1"), part(OLD, 700, "R2"))),
+                line(ADV, "-1000.00", "350410215")));
+        assertEquals(String.join("\n",
+                "upmktcoltrfjv 40 350410215 " + OLD + " 300.00 Advance",
+                "upmktcoltrfjv 40 350410215 " + OLD + " 700.00 Advance",
+                "upmktcoltrfjv 50 350410215 " + NEW + " 300.00 Advance",
+                "upmktcoltrfjv 50 350410215 " + NEW + " 700.00 Advance"), render(r.collectionRows));
+        assertEquals("{R1=0.00, R2=0.00}", netByHeader(r.collectionRows).toString());
+    }
+
+    @Test
+    public void receiptUnknown_headedByTheApplicationNumberAsBefore_andMixedWithAKnownOne() {
+        Captured r = save(demand("r-3", marker(APP, Arrays.asList(part("5000008518rf", 100, "R9"), part("5000008519rf", 200))),
+                line(ADV, "-300.00", "350410215")));
+        Map<String, BigDecimal> net = netByHeader(r.collectionRows);
+        assertEquals("{" + APP + "=0.00, R9=0.00}", net.toString());
+        assertEquals(4, r.collectionRows.size());
+    }
+
+    @Test
+    public void blankReceipt_isTreatedAsUnknown() {
+        Captured r = save(demand("r-4", marker(APP, Arrays.asList(part(OLD, 50, " "))), line(ADV, "-50.00", "350410215")));
+        for (FiReport row : r.collectionRows)
+            assertEquals(APP, row.getDocumentHeaderText());
+    }
+
     @Test
     public void markerOnADemandWithNoAdvanceLine_changesNothing() {
         Captured plain = save(demand("d-7", null, line("STALLAGE", "325", "130100301")));

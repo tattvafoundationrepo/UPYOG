@@ -1711,7 +1711,10 @@ private AdvanceReceiptRef getAdvanceReceipt(String settledDemandId) {
         "       COALESCE((SELECT MIN(f.doc_date) FROM public.eg_emarket_fi_report_collection f " +
         "                  WHERE f.document_header_text = p.transactionnumber " +
         "                    AND f.gl_code IN ('439300200','439300201','350410215') " +
-        "                    AND f.report_type IS NOT NULL), p.transactiondate) AS transactiondate " +
+        "                    AND f.report_type IS NOT NULL " +
+        // A transfer's advance JV is headed by the advance's receipt (TransferAdvanceJv) but is not that receipt.
+        "                    AND f.report_type NOT IN ('" + FiReportType.UPMKT_COL_TRF_JV + "','"
+                + FiReportType.UPMKT_COL_TRF_JV_REV + "')), p.transactiondate) AS transactiondate " +
         "FROM eg_emarket_demand_settlement_info s " +
         "JOIN egcl_billdetial bd ON bd.demandid = s.advance_demandid " +
         "JOIN egcl_paymentdetail pd ON pd.billid = bd.billid " +
