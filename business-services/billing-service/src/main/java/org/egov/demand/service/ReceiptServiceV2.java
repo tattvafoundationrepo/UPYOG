@@ -991,8 +991,14 @@ public class ReceiptServiceV2 {
 
 		List<FiReport> rows = new ArrayList<>(demandRepository.buildCollectionFiReports(referencedTo(d, deposits.get(0)),
 				FiFlow.DEPOSIT, depositPart, BigDecimal.ZERO, BigDecimal.ZERO, false, collectionDate));
-		RegularCollectionPlan plan = restFlow == FiFlow.NON_GST_REGULAR || restFlow == FiFlow.GST_REGULAR
-				? regularCollectionPlan(bills, demandsById, depositIds) : null;
+		// The per-head plan for the non-deposit part, built for every flow except DEPOSIT, exactly as a receipt with
+		// no deposit builds it (handleCollection: flow == DEPOSIT ? null : regularCollectionPlan(...)). It used to be
+		// built only for the two REGULAR flows, so a receipt paying dues + deposit + a rent advance (an ADVANCE flow)
+		// credited the whole dues part to the control receivable 431409936 instead of the per-head receivables the
+		// demands debited (UAT run 6, MARKET/26-27/000557: Cr 431409936 10695.38). buildCollectionRows applies the plan
+		// to the regular (dues) half only, so the advance half is unchanged.
+		RegularCollectionPlan plan = restFlow == FiFlow.DEPOSIT ? null
+				: regularCollectionPlan(bills, demandsById, depositIds);
 		rows.addAll(buildCollectionRows(referencedTo(d, others.get(0)), restFlow, rest, cgst, sgst, m, false,
 				collectionDate, plan));
 		return rows;
