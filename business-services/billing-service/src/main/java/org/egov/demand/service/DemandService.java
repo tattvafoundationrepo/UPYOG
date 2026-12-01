@@ -44,7 +44,9 @@ import static org.egov.demand.util.Constants.ADVANCE_TAXHEAD_JSONPATH_CODE;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -69,6 +71,8 @@ import org.egov.demand.model.Demand;
 import org.egov.demand.model.DemandApportionRequest;
 import org.egov.demand.model.DemandCriteria;
 import org.egov.demand.model.DemandDetail;
+import org.egov.demand.model.FiReport;
+import org.egov.demand.model.FiReportType;
 import org.egov.demand.model.MergedDemand;
 import org.egov.demand.model.PaymentBackUpdateAudit;
 import org.egov.demand.model.UpdateBillCriteria;
@@ -104,6 +108,23 @@ public class DemandService {
 
 	@Autowired
 	private DemandRepository demandRepository;
+
+	/**
+	 * Post the relief voucher for a pre-existing demand that an apportion settles from an
+	 * advance. Off by default: with it false this class behaves exactly as it did before, since
+	 * the settlement map is never populated and no new call is made.
+	 */
+	@org.springframework.beans.factory.annotation.Value("${emarket.fi.advance.settlement.existing.demand.enabled:false}")
+	private boolean advanceSettlementFiEnabled;
+
+	/**
+	 * Also record, on each advance settlement row, how much of the advance it drew and when. Record only:
+	 * nothing reads the two columns yet; they are kept so a later change can tell which receipt's money
+	 * paid which settlement. Off by default, and must stay off until the columns exist
+	 * (emarket-v1 docs/sql/add_settlement_amount.sql): with it on and the columns missing, the insert fails.
+	 */
+	@org.springframework.beans.factory.annotation.Value("${emarket.advance.settlement.record.amount.enabled:false}")
+	private boolean recordSettlementAmount;
 
 	@Autowired
 	private ApplicationProperties applicationProperties;
@@ -161,33 +182,144 @@ public class DemandService {
 
 		List<Demand> demandsToBeCreated = new ArrayList<>();
 		List<Demand> demandToBeUpdated = new ArrayList<>();
+		// Dues of PRE-EXISTING demands that this apportion settles from the licensee's advance,
+		// by demand id. Populated only when the feature is enabled; see
+		// DemandRepository.postAdvanceSettlementFiReports for why they need a voucher of their own.
+		Map<String, BigDecimal> advanceSettlements = new LinkedHashMap<>();
 
 		String businessService = demandRequest.getDemands().get(0).getBusinessService();
 		Boolean isAdvanceAllowed = util.getIsAdvanceAllowed(businessService, mdmsData);
 
 		if(isAdvanceAllowed){
-			apportionAdvanceIfExist(demandRequest,mdmsData,demandsToBeCreated,demandToBeUpdated);
+			apportionAdvanceIfExist(demandRequest,mdmsData,demandsToBeCreated,demandToBeUpdated,advanceSettlements);
 		}
 		else {
 			demandsToBeCreated.addAll(demandRequest.getDemands());
 		}
 
-		save(new DemandRequest(requestInfo,demandsToBeCreated));
+		List<Demand> existingDuplicates = filterOutExistingDemands(demandsToBeCreated);
+
+		if (!CollectionUtils.isEmpty(demandsToBeCreated))
+			save(new DemandRequest(requestInfo,demandsToBeCreated));
 		if (!CollectionUtils.isEmpty(amendmentUpdates))
 			amendmentRepository.updateAmendment(amendmentUpdates);
 
 		if(!CollectionUtils.isEmpty(demandToBeUpdated))
 			update(new DemandRequest(requestInfo,demandToBeUpdated), null);
-		
+
+		// Deliberately after update() has committed. Emitting inside it would roll the whole
+		// apportion result back if the FI insert failed, while save() has already committed the
+		// advance draw-down — leaving an advance that could be spent twice. Failing here instead
+		// degrades to the pre-existing behaviour for that demand, which is recoverable: the
+		// relief is capped at the receivable still open, so re-running it posts exactly once.
+		if (advanceSettlementFiEnabled && !advanceSettlements.isEmpty())
+			demandRepository.postAdvanceSettlementFiReports(advanceSettlements);
+
+		// Expire the open bills of EVERY service in this request, not only the first demand's.
+		//
+		// updateBillStatus resolves the bills to expire with findBill(service, consumerCodes), so the single
+		// call below — keyed on demands.get(0).getBusinessService() — matches nothing for the other services
+		// of a MIXED-SERVICE request and silently leaves their bills ACTIVE. RestorationService.unblock posts
+		// exactly such a request (the premium, a Transfer Fee, alongside rent, rent-penalty and
+		// licence-penalty demands); because the premium sorted first, licence 5888888964 kept a stale rent
+		// bill on 24-09-2026 that the counter then served, short by the month the restoration had raised.
+		// update() already groups this way; create() was the remaining path that did not.
+		//
+		// Kept deliberately ADDITIVE. The first call is the previous call, unchanged — same service, same
+		// full consumer-code set — so a single-service request (every routine generation, and every caller
+		// that was already correct) behaves exactly as before, down to the arguments. Only the services that
+		// were being skipped are added, and each of those is asked about ITS OWN consumer codes, so no bill
+		// outside the reported fault is touched either way. Collected into a LinkedHashMap so the order is
+		// deterministic, and because Collectors.groupingBy rejects a null key where the previous code passed
+		// a null service to findBill untouched. Each call builds its own criteria: updateBillStatus mutates
+		// the object it is given (setBillIds).
+		String tenantIdForBillExpiry = demands.get(0).getTenantId();
+
 		billRepoV2.updateBillStatus(
 				UpdateBillCriteria.builder()
 				.statusToBeUpdated(BillStatus.EXPIRED)
 				.businessService(businessService)
 				.consumerCodes(demands.stream().map(Demand::getConsumerCode).collect(Collectors.toSet()))
-				.tenantId(demands.get(0).getTenantId())
+				.tenantId(tenantIdForBillExpiry)
 				.build()
 				);
-		return new DemandResponse(responseInfoFactory.getResponseInfo(requestInfo, HttpStatus.CREATED), demands);
+
+		Map<String, Set<String>> skippedServiceToConsumerCodes = new LinkedHashMap<>();
+		for (Demand demand : demands) {
+			if (Objects.equals(businessService, demand.getBusinessService()))
+				continue;
+			skippedServiceToConsumerCodes
+					.computeIfAbsent(demand.getBusinessService(), service -> new HashSet<>())
+					.add(demand.getConsumerCode());
+		}
+
+		for (Map.Entry<String, Set<String>> skippedService : skippedServiceToConsumerCodes.entrySet()) {
+
+			billRepoV2.updateBillStatus(
+					UpdateBillCriteria.builder()
+					.statusToBeUpdated(BillStatus.EXPIRED)
+					.businessService(skippedService.getKey())
+					.consumerCodes(skippedService.getValue())
+					.tenantId(tenantIdForBillExpiry)
+					.build()
+					);
+		}
+
+		List<Demand> responseDemands = new ArrayList<>(demandsToBeCreated);
+		if (!CollectionUtils.isEmpty(demandToBeUpdated))
+			responseDemands.addAll(demandToBeUpdated);
+		if (!CollectionUtils.isEmpty(existingDuplicates))
+			responseDemands.addAll(existingDuplicates);
+		return new DemandResponse(responseInfoFactory.getResponseInfo(requestInfo, HttpStatus.CREATED), responseDemands);
+	}
+
+	/**
+	 * Removes from {@code demandsToBeCreated} any demand whose
+	 * (tenantId, businessService, consumerCode, taxPeriodFrom, taxPeriodTo, advanceIndex)
+	 * already exists as an ACTIVE row in the DB — i.e. would violate
+	 * uk_egbs_demand_v1_consumercode_businessservice. Returns the existing rows
+	 * that were matched, so callers can surface them in the response.
+	 */
+	private List<Demand> filterOutExistingDemands(List<Demand> demandsToBeCreated) {
+		if (CollectionUtils.isEmpty(demandsToBeCreated))
+			return Collections.emptyList();
+
+		String tenantId = demandsToBeCreated.get(0).getTenantId();
+		Map<String, Set<String>> businessConsumerCodeMap = demandsToBeCreated.stream()
+				.collect(Collectors.groupingBy(
+						Demand::getBusinessService,
+						Collectors.mapping(Demand::getConsumerCode, Collectors.toSet())));
+
+		List<Demand> existing = demandRepository.getDemandsForConsumerCodes(businessConsumerCodeMap, tenantId);
+		if (CollectionUtils.isEmpty(existing))
+			return Collections.emptyList();
+
+		Map<String, Demand> existingByKey = new HashMap<>();
+		for (Demand e : existing)
+			existingByKey.put(uniqueDemandKey(e), e);
+
+		List<Demand> matched = new ArrayList<>();
+		List<Demand> stillToCreate = new ArrayList<>();
+		for (Demand d : demandsToBeCreated) {
+			Demand match = existingByKey.get(uniqueDemandKey(d));
+			if (match != null) {
+				matched.add(match);
+				log.warn("Skipping duplicate demand creation - existing demandId={} consumerCode={} businessService={} taxPeriodFrom={} taxPeriodTo={} advanceIndex={}",
+						match.getId(), d.getConsumerCode(), d.getBusinessService(),
+						d.getTaxPeriodFrom(), d.getTaxPeriodTo(), d.getAdvanceIndex());
+			} else {
+				stillToCreate.add(d);
+			}
+		}
+		demandsToBeCreated.clear();
+		demandsToBeCreated.addAll(stillToCreate);
+		return matched;
+	}
+
+	private String uniqueDemandKey(Demand d) {
+		return d.getTenantId() + "|" + d.getBusinessService() + "|" + d.getConsumerCode()
+				+ "|" + d.getTaxPeriodFrom() + "|" + d.getTaxPeriodTo()
+				+ "|" + (d.getAdvanceIndex() == null ? 0 : d.getAdvanceIndex());
 	}
 
 	/**
@@ -356,7 +488,7 @@ public class DemandService {
 			demands = demandRepository.getDemands(demandCriteria);
 			if (!demands.isEmpty()) {
 
-				Set<String> payerUuids = demands.stream().filter(demand -> null != demand.getPayer())
+	Set<String> payerUuids = demands.stream().filter(demand -> null != demand.getPayer())
 						.map(demand -> demand.getPayer().getUuid()).collect(Collectors.toSet());
 
 				if (!CollectionUtils.isEmpty(payerUuids)) {
@@ -404,11 +536,11 @@ public class DemandService {
 	 * @param requestInfo
 	 * @return
 	 */
-	public List<CollectedReceipt> getCollectedReceipts(DemandCriteria demandCriteria, RequestInfo requestInfo) {
+	public List<CollectedReceipt> getCollectedReceipts(DemandCriteria demandCriteria, RequestInfo requestInfo, Boolean isMerged) {
 
 		demandValidatorV1.validateDemandCriteria(demandCriteria, requestInfo);
 
-		List<CollectedReceipt> collectedReceipts = demandRepository.getCollectedReceipts(demandCriteria);
+		List<CollectedReceipt> collectedReceipts = demandRepository.getCollectedReceipts(demandCriteria, isMerged);
 
 		return collectedReceipts;
 	}
@@ -429,7 +561,7 @@ public class DemandService {
 	 * @param demandToBeCreated The list which maintains the demand that has to be created in the system
 	 * @param demandToBeUpdated The list which maintains the demand that has to be updated in the system
 	 */
-	private void apportionAdvanceIfExist(DemandRequest demandRequest, DocumentContext mdmsData,List<Demand> demandToBeCreated,List<Demand> demandToBeUpdated){
+	private void apportionAdvanceIfExist(DemandRequest demandRequest, DocumentContext mdmsData,List<Demand> demandToBeCreated,List<Demand> demandToBeUpdated,Map<String, BigDecimal> advanceSettlements){
 		List<Demand> demands = demandRequest.getDemands();
 		RequestInfo requestInfo = demandRequest.getRequestInfo();
 
@@ -466,12 +598,24 @@ public class DemandService {
 			Object response = serviceRequestRepository.fetchResult(util.getApportionURL(), apportionRequest);
 			ApportionDemandResponse apportionDemandResponse = mapper.convertValue(response, ApportionDemandResponse.class);
 
-			// Added the advance settlement details if advance demand is present
+			// Added the advance settlement details if advance demand is present.
+			// One settlement row per CONTRIBUTING advance: a demand large enough to exhaust
+			// one advance and draw on a second was previously linked (findFirst) to the first
+			// only, so the Tax Paid sheet attributed the whole adjustment to the wrong advance
+			// document and receipt cancellation of the second advance failed to re-open it.
+            boolean settledFromAdvance = false;
             if(!CollectionUtils.isEmpty(apportionDemandResponse.getDemands())){
-				AdvSettlement advSettlement = new AdvSettlement();
 
-		    String advanceDemandId =
-            apportionRequest.getDemands().stream()
+			// Advance consumed = the advance detail's collectionAmount moved between the
+			// apportion request and its response. Candidates whose balance was not touched
+			// (a later advance in the queue when an earlier one covered the demand) are
+			// deliberately not linked.
+			Map<String, BigDecimal> advanceCollectedBefore = apportionRequest.getDemands().stream()
+				.collect(Collectors.toMap(Demand::getId, DemandService::sumAdvanceCollected, (a, b) -> a));
+
+			List<String> advanceDemandIds =
+            apportionDemandResponse.getDemands().stream()
+                .filter(d -> !d.getId().equalsIgnoreCase(demand.getId()))
                 .filter(d->
                         d.getDemandDetails().stream()
                                 .anyMatch(dd ->
@@ -479,22 +623,54 @@ public class DemandService {
                                         dd.getTaxHeadMasterCode().contains("ADVANCE")
                                 )
                 )
+                .filter(d -> {
+                        BigDecimal before = advanceCollectedBefore.get(d.getId());
+                        return before == null || sumAdvanceCollected(d).compareTo(before) != 0;
+                })
                 .map(Demand::getId)
-                .findFirst()
-                .orElse(null);
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .collect(Collectors.toList());
 			boolean currentDemandHasAdvance = demand.getDemandDetails().stream()
 					.anyMatch(dd -> dd.getTaxHeadMasterCode() != null
 							&& dd.getTaxHeadMasterCode().contains("ADVANCE"));
-            if(advanceDemandId != null && !currentDemandHasAdvance){
-				advSettlement.setAdvanceDemandId(advanceDemandId);
-				advSettlement.setSettledDemandId(demand.getId());
-				advSettlement.setConsumerCode(demand.getConsumerCode());
-				advSettlement.setTaxPeriodFrom(demand.getTaxPeriodFrom());
-				advSettlement.setTaxPeriodTo(demand.getTaxPeriodTo());
-				demandRepository.saveAdvSettlementDemandIds(advSettlement);
-			} 
+            if(!advanceDemandIds.isEmpty() && !currentDemandHasAdvance){
+				Map<String, Demand> advanceAfter = new HashMap<>();
+				if (recordSettlementAmount)
+					for (Demand d : apportionDemandResponse.getDemands())
+						if (d.getId() != null)
+							advanceAfter.putIfAbsent(d.getId(), d);
+				Long settledAt = recordSettlementAmount ? System.currentTimeMillis() : null;
+				for (String advanceDemandId : advanceDemandIds) {
+					AdvSettlement advSettlement = new AdvSettlement();
+					advSettlement.setAdvanceDemandId(advanceDemandId);
+					advSettlement.setSettledDemandId(demand.getId());
+					advSettlement.setConsumerCode(demand.getConsumerCode());
+					advSettlement.setTaxPeriodFrom(demand.getTaxPeriodFrom());
+					advSettlement.setTaxPeriodTo(demand.getTaxPeriodTo());
+					if (recordSettlementAmount)
+						demandRepository.saveAdvSettlementDemandIds(advSettlement,
+								advanceDrawn(advanceCollectedBefore.get(advanceDemandId), advanceAfter.get(advanceDemandId)),
+								settledAt);
+					else
+						demandRepository.saveAdvSettlementDemandIds(advSettlement);
+				}
+				settledFromAdvance = true;
+			}
 			}
 				
+			// Dues each PRE-EXISTING demand carried before this apportion touched it. Compared
+			// against the response below to tell how much of it the advance has just settled.
+			// The request objects are not mutated by the apportion call, which is what makes the
+			// same technique work for advanceCollectedBefore above.
+			final Map<String, BigDecimal> regularCollectedBefore =
+					advanceSettlementFiEnabled && !"TX.Emarket_Deposit_Fees".equalsIgnoreCase(businessService)
+						? apportionRequest.getDemands().stream()
+							.filter(d -> d.getId() != null)
+							.collect(Collectors.toMap(Demand::getId, DemandService::sumNonAdvanceCollected, (a, b) -> a))
+						: Collections.emptyMap();
+
+			final boolean apportionedAgainstAdvance = settledFromAdvance;
 			// Only the current demand is to be created rest all are to be updated
 			apportionDemandResponse.getDemands().forEach(demandFromResponse -> {
 				if(demandFromResponse.getId().equalsIgnoreCase(demand.getId())){
@@ -504,6 +680,8 @@ public class DemandService {
 						demandFromResponse.setAdvanceIndex(d.getAdvanceIndex());
 					 }
 				}); 
+				  if (apportionedAgainstAdvance)
+					demandFromResponse.setApportionedAgainstAdvance(true);
 				  demandToBeCreated.add(demandFromResponse);
 				}
 				else {
@@ -512,7 +690,18 @@ public class DemandService {
                         demandFromResponse.setIsAdvance(d.getIsAdvance());
 						demandFromResponse.setAdvanceIndex(d.getAdvanceIndex());
 					 }
-					}); 
+					});
+					// This demand already exists, so update() will mark its dues collected without
+					// writing any FI. Record what the advance just settled so create() can post the
+					// relief once update() has committed. putIfAbsent, because two new demands for
+					// one consumer code make the outer loop read the same uncommitted state twice
+					// and add this demand to the list twice — which would otherwise double-post.
+					BigDecimal before = regularCollectedBefore.get(demandFromResponse.getId());
+					if (before != null) {
+						BigDecimal settledNow = sumNonAdvanceCollected(demandFromResponse).subtract(before);
+						if (settledNow.signum() > 0)
+							advanceSettlements.putIfAbsent(demandFromResponse.getId(), settledNow);
+					}
 					demandToBeUpdated.add(demandFromResponse);
 				}
 			});
@@ -562,7 +751,47 @@ public class DemandService {
 
 		return new ArrayList<>(demandsWithAdvance);
 	}
-	
+
+	/**
+	 * How much of an advance one apportion drew: its advance collection runs negative as it is used, so
+	 * the drop from before to after. Null when either side is unknown, never a guess.
+	 */
+	static BigDecimal advanceDrawn(BigDecimal collectedBefore, Demand advanceAfter) {
+		if (collectedBefore == null || advanceAfter == null)
+			return null;
+		return collectedBefore.subtract(sumAdvanceCollected(advanceAfter));
+	}
+
+	/**
+	 * Total collected against a demand's advance-carry-forward details. Compared before and
+	 * after apportionment to tell a contributing advance apart from a mere candidate.
+	 */
+	private static BigDecimal sumAdvanceCollected(Demand demand) {
+		if (demand.getDemandDetails() == null)
+			return BigDecimal.ZERO;
+		return demand.getDemandDetails().stream()
+				.filter(dd -> dd.getTaxHeadMasterCode() != null
+						&& dd.getTaxHeadMasterCode().contains("ADVANCE"))
+				.map(dd -> dd.getCollectionAmount() == null ? BigDecimal.ZERO : dd.getCollectionAmount())
+				.reduce(BigDecimal.ZERO, BigDecimal::add);
+	}
+
+	/**
+	 * Total collected against a demand's ORDINARY details — the mirror of
+	 * {@link #sumAdvanceCollected}. Its increase across an apportion is the amount of that
+	 * demand's own dues the advance has just settled, which is what the relief voucher clears
+	 * off the receivable.
+	 */
+	private static BigDecimal sumNonAdvanceCollected(Demand demand) {
+		if (demand.getDemandDetails() == null)
+			return BigDecimal.ZERO;
+		return demand.getDemandDetails().stream()
+				.filter(dd -> dd.getTaxHeadMasterCode() == null
+						|| !dd.getTaxHeadMasterCode().contains("ADVANCE"))
+				.map(dd -> dd.getCollectionAmount() == null ? BigDecimal.ZERO : dd.getCollectionAmount())
+				.reduce(BigDecimal.ZERO, BigDecimal::add);
+	}
+
 	/**
 	 * Method to add demand details from amendment if exists in DB
 	 * @param demandRequest

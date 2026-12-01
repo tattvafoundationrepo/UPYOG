@@ -140,6 +140,13 @@ public class ApplicationProperties {
     @Value("${receiptnumber.state.level.format}")
     private String receiptNumberStateLevelFormat;
 
+    /**
+     * Optional override for the prefix of the generated transaction number.
+     * When blank, the prefix is derived from the tenant id as before.
+     */
+    @Value("${collection.transaction.number.prefix:}")
+    private String transactionNumberPrefix;
+
     @Value("${collection.receipts.search.paginate}")
     private boolean receiptsSearchPaginationEnabled;
 
@@ -260,6 +267,13 @@ public class ApplicationProperties {
     
     @Value("${egov.razorpay.url}")
     private String razorPayUrl;
+
+    /**
+     * Business services whose bills may carry paise (comma separated codes). eMarket demands carry their exact
+     * amount and the cash rounding goes to Coin Note (BMC 26-10-2026). Empty = whole rupees only, as before.
+     */
+    @Value("${collection.fraction.allowed.businessservices:}")
+    private String fractionAllowedBusinessServices;
 
 
 }

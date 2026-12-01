@@ -70,7 +70,7 @@ public class DemandQueryBuilder {
 			+ "dmd.lastmodifiedtime AS dlastmodifiedtime,dmd.tenantid AS dtenantid,dmd.status,"
 			+ "dmd.additionaldetails as demandadditionaldetails,dmd.ispaymentcompleted as ispaymentcompleted,dmd.demandseqno,"
 			+ "dmd.isadvance as isadvance,dmd.advanceindex as advanceindex,"
-            + "concat( eelm.primary_title,' ',eelm.first_name,' ',eelm.last_name ) as licencee_name, eelm.mobile as licencee_mobile,eea.reason, "
+            + "concat( eelm.primary_title,' ',eelm.first_name,' ',eelm.middle_name,' ',eelm.last_name ) as licencee_name, eelm.mobile as licencee_mobile,eea.reason, "
 			+ "dmdl.id AS dlid,dmdl.demandid AS dldemandid,dmdl.taxheadcode AS dltaxheadcode,"
 			+ "dmdl.taxamount AS dltaxamount,dmdl.collectionamount AS dlcollectionamount,"
 			+ "dmdl.createdby AS dlcreatedby,dmdl.lastModifiedby AS dllastModifiedby,"
@@ -169,6 +169,89 @@ public class DemandQueryBuilder {
 			"LEFT JOIN bill_amounts ba ON bd.id = ba.billid AND bd.tenantid = ba.tenantid " +
 			"WHERE p.tenantid = ? ";
 
+	/*
+	 * COLLECTED_RECEIPT_QUERY for a consumer-code search (demand/_search from the eMarket CFC screen and the
+	 * demand detail page). The query above totals EVERY bill in egcl_billdetial / egcl_billaccountdetail in its
+	 * two CTEs before the WHERE picks one licence's receipts: 4-7 s on sundeep (~407k bills) to return ~50 rows.
+	 * Here the receipts are selected first and the same two per-bill totals are computed only for the bills
+	 * among them. Restricting a GROUP BY billid to the billids that are joined afterwards cannot change any
+	 * total, and the SELECT list, column names and ORDER BY key are those of the query above.
+	 *
+	 * The caller's filter clauses are appended between HEAD and TAIL, so they land inside the receipts CTE with
+	 * the same pd / bd / p aliases and the same bind order. Used ONLY when consumer codes are given: without a
+	 * selective filter this shape was slower on sundeep (16.5 s against 6.9 s), so every other search keeps the
+	 * query above unchanged. Rows that tie on receiptdate have no defined order in either query and can come
+	 * back in a different order.
+	 */
+	public static final String COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD = "WITH receipts AS ( " +
+			"SELECT " +
+			"pd.businessservice, " +
+			"bd.consumercode, " +
+			"pd.receiptnumber, " +
+			"pd.amountpaid as receiptamount, " +
+			"pd.receiptdate, " +
+			"p.paymentstatus as status, " +
+			"p.tenantid, " +
+			"p.createdby, " +
+			"p.createdtime, " +
+			"p.lastmodifiedby, " +
+			"p.lastmodifiedtime, " +
+			"p.transactionnumber, " +
+			"p.additionaldetails, " +
+			"p.totalamountpaid, " +
+			"bd.id as bill_id, " +
+			"bd.tenantid as bill_tenantid " +
+			"FROM egcl_payment p " +
+			"INNER JOIN egcl_paymentdetail pd ON p.id = pd.paymentid AND p.tenantid = pd.tenantid " +
+			"INNER JOIN egcl_bill bd ON pd.billid = bd.id AND pd.tenantid = bd.tenantid " +
+			"WHERE p.tenantid = ? ";
+
+	public static final String COLLECTED_RECEIPT_BY_CONSUMER_QUERY_TAIL = " ), " +
+			"bill_periods AS ( " +
+			"SELECT " +
+			"bdt.billid, " +
+			"bdt.tenantid, " +
+			"MIN(bdt.fromperiod) as fromperiod, " +
+			"MAX(bdt.toperiod) as toperiod " +
+			"FROM egcl_billdetial bdt " +
+			"WHERE bdt.billid IN (SELECT bill_id FROM receipts) " +
+			"GROUP BY bdt.billid, bdt.tenantid " +
+			"), " +
+			"bill_amounts AS ( " +
+			"SELECT " +
+			"bdt.billid, " +
+			"bdt.tenantid, " +
+			"SUM(CASE WHEN bad.taxheadcode LIKE '%CARRY%' THEN bad.amount ELSE 0 END) as advancepayment, " +
+			"SUM(CASE WHEN bad.taxheadcode NOT LIKE '%CARRY%' THEN bad.amount ELSE 0 END) as regularpayment " +
+			"FROM egcl_billdetial bdt " +
+			"INNER JOIN egcl_billaccountdetail bad ON bdt.id = bad.billdetailid AND bdt.tenantid = bad.tenantid " +
+			"WHERE bdt.billid IN (SELECT bill_id FROM receipts) " +
+			"GROUP BY bdt.billid, bdt.tenantid " +
+			") " +
+			"SELECT " +
+			"r.businessservice, " +
+			"r.consumercode, " +
+			"r.receiptnumber, " +
+			"r.receiptamount, " +
+			"r.receiptdate, " +
+			"r.status, " +
+			"r.tenantid, " +
+			"r.createdby, " +
+			"r.createdtime, " +
+			"r.lastmodifiedby, " +
+			"r.lastmodifiedtime, " +
+			"r.transactionnumber, " +
+			"r.additionaldetails, " +
+			"r.totalamountpaid, " +
+			"bp.fromperiod, " +
+			"bp.toperiod, " +
+			"COALESCE(ba.advancepayment, 0) as advancepayment, " +
+			"COALESCE(ba.regularpayment, 0) as regularpayment " +
+			"FROM receipts r " +
+			"LEFT JOIN bill_periods bp ON r.bill_id = bp.billid AND r.bill_tenantid = bp.tenantid " +
+			"LEFT JOIN bill_amounts ba ON r.bill_id = ba.billid AND r.bill_tenantid = ba.tenantid " +
+			"ORDER BY r.receiptdate DESC";
+
 	public static final String MERGED_DEMAND_BASE_QUERY = "WITH filtered_demands AS ( "
 			+ "    SELECT "
 			+ "        LEFT(dmd.consumercode, 10) AS base_code, "
@@ -187,7 +270,7 @@ public class DemandQueryBuilder {
 			+ "    INNER JOIN egbs_demanddetail_v1 dmdl ON dmd.id = dmdl.demandid AND dmd.tenantid = dmdl.tenantid "
 			+ "    LEFT JOIN eg_emarket_allotment eea ON regexp_replace(dmd.consumercode, '[^0-9]', '', 'g') = eea.license_number "
 			+ "    LEFT JOIN eg_emarket_licensee_master eelm ON eea.license_id = eelm.licensee_id "
-			+ "    WHERE %s "
+			+ "    WHERE %1$s "
 			+ "), "
 			+ "detail_agg AS ( "
 			+ "    SELECT did, "
@@ -251,14 +334,17 @@ public class DemandQueryBuilder {
 			+ "    FROM demand_info "
 			+ "    GROUP BY base_code "
 			+ "), "
+			// %2$s — empty for every existing caller. The dashboard dues drill-down injects DUES_CTE here.
+			+ "%2$s"
 			+ "all_base_codes AS ( "
-			+ "    SELECT base_code FROM consumer_info ORDER BY base_code "
+			// %3$s — empty for every existing caller; the dues drill-down injects its WHERE here.
+			+ "    SELECT base_code FROM consumer_info %3$sORDER BY base_code "
 			+ "), "
 			+ "total_count_cte AS ( "
 			+ "    SELECT COUNT(*) AS total_count FROM all_base_codes "
 			+ "), "
 			+ "paginated_codes AS ( "
-			+ "    SELECT base_code FROM all_base_codes %s "
+			+ "    SELECT base_code FROM all_base_codes %6$s "
 			+ "), "
 			+ "merged AS ( "
 			+ "    SELECT pc.base_code AS consumer_code, "
@@ -267,8 +353,11 @@ public class DemandQueryBuilder {
 			+ "           ct.first_created_time, ct.last_modified_time, "
 			+ "           CASE WHEN ct.paid_active_count + ct.unpaid_active_count > 0 "
 			+ "                THEN 'ACTIVE' ELSE 'INACTIVE' END AS overall_status, "
-			+ "           (ct.unpaid_active_count = 0) AS is_fully_paid, "
-			+ "           (ct.paid_active_count > 0 AND ct.unpaid_active_count > 0) AS has_partial_payment, "
+			// %4$s / %5$s — the ORIGINAL count-based expressions unless the dashboard dues filter is in
+			// play; see DUES_* below. Callers that send no isFullyPaid get exactly the text that was
+			// here before.
+			+ "           %4$s AS is_fully_paid, "
+			+ "           %5$s AS has_partial_payment, "
 			+ "           array_agg(DISTINCT sa.businessservice ORDER BY sa.businessservice) AS business_services, "
 			+ "           json_object_agg(sa.businessservice, json_build_object( "
 			+ "               'demands', sa.service_demands, "
@@ -296,6 +385,119 @@ public class DemandQueryBuilder {
 			+ "             ct.unpaid_active_count, ct.paid_active_count "
 			+ ") "
 			+ "SELECT m.*, tc.total_count FROM merged m CROSS JOIN total_count_cte tc ORDER BY m.consumer_code ";
+
+	// ---------------------------------------------------------------------------------------------
+	// Dashboard-only additions for the eMarket "Licensee Payment Status" drill-down (isFullyPaid).
+	//
+	// These are ADDITIVE: when criteria.getIsFullyPaid() is null every fragment below resolves to the
+	// string that was hard-coded in the query before, so the SQL executed for every pre-existing caller
+	// is byte-for-byte what it always was. Nothing here runs unless the dashboard asks for it.
+	// ---------------------------------------------------------------------------------------------
+
+	/** The pre-existing expressions — the defaults, so untouched callers see no change at all. */
+	private static final String DEFAULT_IS_FULLY_PAID = "(ct.unpaid_active_count = 0)";
+	private static final String DEFAULT_HAS_PARTIAL_PAYMENT =
+			"(ct.paid_active_count > 0 AND ct.unpaid_active_count > 0)";
+
+	/**
+	 * Outstanding balance per consumer. Injected only for the dues drill-down. Deliberately an AMOUNT
+	 * test rather than a count of ispaymentcompleted flags: that column defaults to false at insert and
+	 * is only flipped on the payment back-update path, so a demand settled from advance at creation
+	 * keeps ispaymentcompleted = false forever and would strand its consumer under "dues pending".
+	 * Summed off service_agg, i.e. the same ACTIVE-only, CARRYFORWARD-excluded totals the response
+	 * already reports as total_remaining_amount.
+	 */
+	private static final String DUES_CTE =
+			"consumer_dues AS ( "
+			+ "    SELECT base_code, "
+			+ "           COALESCE(SUM(svc_tax_total) - SUM(svc_coll_total), 0) AS remaining_amount "
+			+ "    FROM service_agg "
+			+ "    GROUP BY base_code "
+			+ "), ";
+
+	/**
+	 * Applied to all_base_codes and not to filtered_demands: "this licensee owes nothing" is a
+	 * statement about the consumer as a whole, so it can only be evaluated once the per-consumer
+	 * balance is known. Filtering the demands themselves would instead keep every consumer who has at
+	 * least one demand of the requested kind. A semi-join on a GROUP BY base_code result, so it cannot
+	 * fan out the row count that total_count_cte and the paging below depend on.
+	 */
+	private static String duesWhereClause(Boolean isFullyPaid) {
+		return "WHERE base_code IN (SELECT base_code FROM consumer_dues WHERE remaining_amount "
+				+ (Boolean.TRUE.equals(isFullyPaid) ? "<= 0" : "> 0") + ") ";
+	}
+
+	/** Keeps the row's own paid/pending badge consistent with the dues filter that selected it. */
+	private static final String DUES_IS_FULLY_PAID =
+			"(COALESCE(SUM(sa.svc_tax_total) - SUM(sa.svc_coll_total), 0) <= 0)";
+	private static final String DUES_HAS_PARTIAL_PAYMENT =
+			"(COALESCE(SUM(sa.svc_coll_total), 0) > 0"
+			+ " AND COALESCE(SUM(sa.svc_tax_total) - SUM(sa.svc_coll_total), 0) > 0)";
+
+	/*
+	 * MERGED_DEMAND_BASE_QUERY pages LAST: it builds the per-demand and per-service JSON for every consumer that
+	 * matches, then keeps one page. With no consumer-code filter (the Outstanding Demands page, whole FY, page of 10)
+	 * that is ~130k demands / 13k consumers of JSON for 10 rows — 10 s on digit_fresh, 01-12-2026.
+	 *
+	 * This variant picks the page of base codes first (page_codes, straight off filtered_demands) and builds the
+	 * detail/service/consumer CTEs from page_demands — every row of just those consumers. A consumer's figures are
+	 * built from all of its own rows either way, so each returned row is unchanged. The other two differences:
+	 *   - total_count counts DISTINCT base_code over filtered_demands, the same set all_base_codes holds in the base
+	 *     query (consumer_info has exactly one row per base_code of filtered_demands);
+	 *   - paging is applied once, in page_codes, with the same ORDER BY base_code, so paginated_codes is unpaged.
+	 * Used only without the dashboard dues filter (its consumer_dues CTE needs every consumer's totals before paging)
+	 * and only when a limit is sent (with no limit there is no page to pick first).
+	 */
+	static final String MERGED_DEMAND_PAGED_FIRST_QUERY = buildPagedFirstQueryOrNull();
+
+	/**
+	 * Null (callers then use MERGED_DEMAND_BASE_QUERY, i.e. the old behaviour) when the base query no longer has
+	 * the text this variant rewrites. Deliberately not a class-load failure: that would stop billing-service from
+	 * starting over a lost optimisation.
+	 */
+	private static String buildPagedFirstQueryOrNull() {
+		try {
+			return buildPagedFirstQuery();
+		} catch (IllegalStateException e) {
+			log.error("Merged demand page-first query disabled, using the original query: {}", e.getMessage());
+			return null;
+		}
+	}
+
+	private static String buildPagedFirstQuery() {
+		String q = MERGED_DEMAND_BASE_QUERY;
+		q = replaceOnce(q, "), detail_agg AS ( ",
+				"), "
+				+ "page_codes AS ( "
+				+ "    SELECT base_code FROM (SELECT DISTINCT base_code FROM filtered_demands) codes "
+				+ "    ORDER BY base_code %6$s "
+				+ "), "
+				+ "page_demands AS ( "
+				+ "    SELECT * FROM filtered_demands WHERE base_code IN (SELECT base_code FROM page_codes) "
+				+ "), "
+				+ "detail_agg AS ( ");
+		// detail_agg and demand_info are the only readers of filtered_demands in the base query.
+		q = replaceExactly(q, "    FROM filtered_demands ", "    FROM page_demands ", 2);
+		q = replaceOnce(q, "SELECT COUNT(*) AS total_count FROM all_base_codes ",
+				"SELECT COUNT(DISTINCT base_code) AS total_count FROM filtered_demands ");
+		q = replaceOnce(q, "SELECT base_code FROM all_base_codes %6$s ", "SELECT base_code FROM all_base_codes ");
+		return q;
+	}
+
+	private static String replaceOnce(String s, String target, String replacement) {
+		return replaceExactly(s, target, replacement, 1);
+	}
+
+	/** Fails at class load if the base query no longer has the text this variant rewrites. */
+	private static String replaceExactly(String s, String target, String replacement, int expected) {
+		int found = 0;
+		for (int i = s.indexOf(target); i >= 0; i = s.indexOf(target, i + target.length()))
+			found++;
+		if (found != expected)
+			throw new IllegalStateException("MERGED_DEMAND_BASE_QUERY changed: expected " + expected
+					+ " occurrence(s) of [" + target + "], found " + found);
+		return s.replace(target, replacement);
+	}
 
 	public String getMergedDemandQuery(DemandCriteria criteria, List<Object> preparedStmtList) {
 
@@ -378,7 +580,22 @@ public class DemandQueryBuilder {
 			preparedStmtList.add(criteria.getOffset());
 		}
 
-		String query = String.format(MERGED_DEMAND_BASE_QUERY, where.toString(), pagingClause.toString());
+		// Dashboard dues drill-down. All four fragments are constant text with no bind parameter, so
+		// preparedStmtList — and therefore the existing parameter ordering — is untouched either way.
+		// With no isFullyPaid these resolve to the expressions that were previously hard-coded in the
+		// query, making the emitted SQL identical to what every existing caller has always run.
+		boolean duesFilter = criteria.getIsFullyPaid() != null;
+		String duesCte = duesFilter ? DUES_CTE : "";
+		String duesWhere = duesFilter ? duesWhereClause(criteria.getIsFullyPaid()) : "";
+		String isFullyPaidExpr = duesFilter ? DUES_IS_FULLY_PAID : DEFAULT_IS_FULLY_PAID;
+		String hasPartialExpr = duesFilter ? DUES_HAS_PARTIAL_PAYMENT : DEFAULT_HAS_PARTIAL_PAYMENT;
+
+		// Page-first only when there is a page to pick: with no limit every consumer is returned anyway, and the
+		// extra DISTINCT + IN only added work (794-consumer unlimited search 3.0 s -> 7.9 s on digit_fresh).
+		String template = (duesFilter || criteria.getLimit() == null || MERGED_DEMAND_PAGED_FIRST_QUERY == null)
+				? MERGED_DEMAND_BASE_QUERY : MERGED_DEMAND_PAGED_FIRST_QUERY;
+		String query = String.format(template, where.toString(), duesCte, duesWhere,
+				isFullyPaidExpr, hasPartialExpr, pagingClause.toString());
 		log.info("merged demand query: {}", query);
 		return query;
 	}
@@ -392,6 +609,19 @@ public class DemandQueryBuilder {
 		
 		query.append("AND dmd.status='ACTIVE' ");
 		
+		/*
+		 * The per-business-service branches are OR-ed, so they must be bracketed as a group.
+		 * Without the brackets SQL precedence binds the query as
+		 *   tenantid=? AND status='ACTIVE' AND (branch1) OR (branch2)
+		 * and every branch after the first escapes BOTH the tenant filter and the ACTIVE
+		 * filter — returning other tenants' demands and CANCELLED ones. That reaches
+		 * filterOutExistingDemands, where a foreign or cancelled match silently suppresses a
+		 * legitimate new demand. Single-entry maps (every request in practice today) parse
+		 * identically with or without the brackets.
+		 *
+		 * businessservice is bound rather than concatenated: it arrives from the request body
+		 * via Demand::getBusinessService.
+		 */
 		boolean orFlag = false;
 		for (Entry<String, Set<String>> consumerCode : businessConsumercodeMap.entrySet()) {
 			
@@ -401,23 +631,32 @@ public class DemandQueryBuilder {
 			if(consumerCodes!=null && !consumerCodes.isEmpty()){
 				
 				if(orFlag)
-					query.append("OR");
+					query.append(" OR");
 				else
-					query.append("AND");
+					query.append("AND (");
 				
-				query.append(" dmd.businessservice='"+businessService+"' AND dmd.consumercode IN ("
-						+getIdQueryForStrings(consumerCodes)+")");
+				query.append(" (dmd.businessservice=? AND dmd.consumercode IN ("
+						+getIdQueryForStrings(consumerCodes)+"))");
+				preparedStmtList.add(businessService);
 				addToPreparedStatement(preparedStmtList, consumerCodes);
 				orFlag=true;
 			}
 		}
 		
+		if(orFlag)
+			query.append(" )");
+		
 		return query.toString();
 	}
 
-	public String getCollectedReceiptsQuery(DemandCriteria demandCriteria, List<Object> preparedStatementValues) {
-    
-		StringBuilder query = new StringBuilder(COLLECTED_RECEIPT_QUERY);
+	public String getCollectedReceiptsQuery(DemandCriteria demandCriteria, List<Object> preparedStatementValues, Boolean isMerged) {
+
+		// Consumer-code searches total only their own bills; see COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD.
+		boolean scopedToConsumerBills = !Boolean.TRUE.equals(isMerged)
+				&& !CollectionUtils.isEmpty(demandCriteria.getConsumerCode());
+
+		StringBuilder query = new StringBuilder(
+				scopedToConsumerBills ? COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD : COLLECTED_RECEIPT_QUERY);
 		
 		preparedStatementValues.add(demandCriteria.getTenantId());
 		
@@ -434,9 +673,14 @@ public class DemandQueryBuilder {
 		
 		// Filter by consumer codes
 		if (!CollectionUtils.isEmpty(demandCriteria.getConsumerCode())) {
-			query.append(" AND LEFT(bd.consumercode, 10) IN (")
-				.append(getIdQueryForStrings(demandCriteria.getConsumerCode()))
-				.append(")");
+			if (Boolean.TRUE.equals(isMerged))
+				query.append(" AND LEFT(bd.consumercode, 10) IN (")
+						.append(getIdQueryForStrings(demandCriteria.getConsumerCode()))
+						.append(")");
+			else
+				query.append(" AND bd.consumercode IN (")
+						.append(getIdQueryForStrings(demandCriteria.getConsumerCode()))
+						.append(")");
 			addToPreparedStatement(preparedStatementValues, demandCriteria.getConsumerCode());
 		}
 
@@ -459,8 +703,11 @@ public class DemandQueryBuilder {
 			preparedStatementValues.add(demandCriteria.getPeriodTo());
 		}
 		
-		query.append(" ORDER BY pd.receiptdate DESC");
-		
+		if (scopedToConsumerBills)
+			query.append(COLLECTED_RECEIPT_BY_CONSUMER_QUERY_TAIL);
+		else
+			query.append(" ORDER BY pd.receiptdate DESC");
+
 		return query.toString();
 	}
 
