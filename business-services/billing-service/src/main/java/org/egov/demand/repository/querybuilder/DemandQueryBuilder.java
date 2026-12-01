@@ -434,6 +434,71 @@ public class DemandQueryBuilder {
 			"(COALESCE(SUM(sa.svc_coll_total), 0) > 0"
 			+ " AND COALESCE(SUM(sa.svc_tax_total) - SUM(sa.svc_coll_total), 0) > 0)";
 
+	/*
+	 * MERGED_DEMAND_BASE_QUERY pages LAST: it builds the per-demand and per-service JSON for every consumer that
+	 * matches, then keeps one page. With no consumer-code filter (the Outstanding Demands page, whole FY, page of 10)
+	 * that is ~130k demands / 13k consumers of JSON for 10 rows — 10 s on digit_fresh, 01-12-2026.
+	 *
+	 * This variant picks the page of base codes first (page_codes, straight off filtered_demands) and builds the
+	 * detail/service/consumer CTEs from page_demands — every row of just those consumers. A consumer's figures are
+	 * built from all of its own rows either way, so each returned row is unchanged. The other two differences:
+	 *   - total_count counts DISTINCT base_code over filtered_demands, the same set all_base_codes holds in the base
+	 *     query (consumer_info has exactly one row per base_code of filtered_demands);
+	 *   - paging is applied once, in page_codes, with the same ORDER BY base_code, so paginated_codes is unpaged.
+	 * Used only without the dashboard dues filter (its consumer_dues CTE needs every consumer's totals before paging)
+	 * and only when a limit is sent (with no limit there is no page to pick first).
+	 */
+	static final String MERGED_DEMAND_PAGED_FIRST_QUERY = buildPagedFirstQueryOrNull();
+
+	/**
+	 * Null (callers then use MERGED_DEMAND_BASE_QUERY, i.e. the old behaviour) when the base query no longer has
+	 * the text this variant rewrites. Deliberately not a class-load failure: that would stop billing-service from
+	 * starting over a lost optimisation.
+	 */
+	private static String buildPagedFirstQueryOrNull() {
+		try {
+			return buildPagedFirstQuery();
+		} catch (IllegalStateException e) {
+			log.error("Merged demand page-first query disabled, using the original query: {}", e.getMessage());
+			return null;
+		}
+	}
+
+	private static String buildPagedFirstQuery() {
+		String q = MERGED_DEMAND_BASE_QUERY;
+		q = replaceOnce(q, "), detail_agg AS ( ",
+				"), "
+				+ "page_codes AS ( "
+				+ "    SELECT base_code FROM (SELECT DISTINCT base_code FROM filtered_demands) codes "
+				+ "    ORDER BY base_code %6$s "
+				+ "), "
+				+ "page_demands AS ( "
+				+ "    SELECT * FROM filtered_demands WHERE base_code IN (SELECT base_code FROM page_codes) "
+				+ "), "
+				+ "detail_agg AS ( ");
+		// detail_agg and demand_info are the only readers of filtered_demands in the base query.
+		q = replaceExactly(q, "    FROM filtered_demands ", "    FROM page_demands ", 2);
+		q = replaceOnce(q, "SELECT COUNT(*) AS total_count FROM all_base_codes ",
+				"SELECT COUNT(DISTINCT base_code) AS total_count FROM filtered_demands ");
+		q = replaceOnce(q, "SELECT base_code FROM all_base_codes %6$s ", "SELECT base_code FROM all_base_codes ");
+		return q;
+	}
+
+	private static String replaceOnce(String s, String target, String replacement) {
+		return replaceExactly(s, target, replacement, 1);
+	}
+
+	/** Fails at class load if the base query no longer has the text this variant rewrites. */
+	private static String replaceExactly(String s, String target, String replacement, int expected) {
+		int found = 0;
+		for (int i = s.indexOf(target); i >= 0; i = s.indexOf(target, i + target.length()))
+			found++;
+		if (found != expected)
+			throw new IllegalStateException("MERGED_DEMAND_BASE_QUERY changed: expected " + expected
+					+ " occurrence(s) of [" + target + "], found " + found);
+		return s.replace(target, replacement);
+	}
+
 	public String getMergedDemandQuery(DemandCriteria criteria, List<Object> preparedStmtList) {
 
 		StringBuilder where = new StringBuilder();
@@ -525,7 +590,11 @@ public class DemandQueryBuilder {
 		String isFullyPaidExpr = duesFilter ? DUES_IS_FULLY_PAID : DEFAULT_IS_FULLY_PAID;
 		String hasPartialExpr = duesFilter ? DUES_HAS_PARTIAL_PAYMENT : DEFAULT_HAS_PARTIAL_PAYMENT;
 
-		String query = String.format(MERGED_DEMAND_BASE_QUERY, where.toString(), duesCte, duesWhere,
+		// Page-first only when there is a page to pick: with no limit every consumer is returned anyway, and the
+		// extra DISTINCT + IN only added work (794-consumer unlimited search 3.0 s -> 7.9 s on digit_fresh).
+		String template = (duesFilter || criteria.getLimit() == null || MERGED_DEMAND_PAGED_FIRST_QUERY == null)
+				? MERGED_DEMAND_BASE_QUERY : MERGED_DEMAND_PAGED_FIRST_QUERY;
+		String query = String.format(template, where.toString(), duesCte, duesWhere,
 				isFullyPaidExpr, hasPartialExpr, pagingClause.toString());
 		log.info("merged demand query: {}", query);
 		return query;
