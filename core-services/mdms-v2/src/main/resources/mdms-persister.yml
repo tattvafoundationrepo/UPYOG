@@ -37,9 +37,11 @@ serviceMaps:
       fromTopic: save-mdms-data
       isTransaction: true
       queryMaps:
-        - query: INSERT INTO eg_mdms_data (tenantid, uniqueidentifier, schemacode, data, isactive, createdby, lastmodifiedby, createdtime, lastmodifiedtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        - query: INSERT INTO eg_mdms_data (id, tenantid, uniqueidentifier, schemacode, data, isactive, createdby, lastmodifiedby, createdtime, lastmodifiedtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
           basePath: $.Mdms
           jsonMaps:
+            - jsonPath: $.Mdms.id
+
             - jsonPath: $.Mdms.tenantId
 
             - jsonPath: $.Mdms.uniqueIdentifier
@@ -59,5 +61,30 @@ serviceMaps:
             - jsonPath: $.Mdms.auditDetails.createdTime
 
             - jsonPath: $.Mdms.auditDetails.lastModifiedTime
+
+
+    - version: 1.0
+      description: Updates the mdms data
+      fromTopic: update-mdms-data
+      isTransaction: true
+      queryMaps:
+        - query: UPDATE eg_mdms_data SET data = ?, isactive = ?, lastmodifiedby = ?, lastmodifiedtime = ? WHERE id = ? AND tenantid = ? AND schemacode = ?;
+          basePath: $.Mdms
+          jsonMaps:
+            - jsonPath: $.Mdms.data
+              type: JSON
+              dbType: JSONB
+
+            - jsonPath: $.Mdms.isActive
+
+            - jsonPath: $.Mdms.auditDetails.lastModifiedBy
+
+            - jsonPath: $.Mdms.auditDetails.lastModifiedTime
+
+            - jsonPath: $.Mdms.id
+
+            - jsonPath: $.Mdms.tenantId
+
+            - jsonPath: $.Mdms.schemaCode
 
 

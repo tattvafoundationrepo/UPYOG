@@ -26,9 +26,10 @@ public class MasterDetail {
     @Size(min = 1, max = 100)
     private String name = null;
 
+    // No upper bound, as in egov-mdms-service: egov-accesscontrol sends every action id of the user's roles in one
+    // JsonPath filter (2,000 characters for EMPLOYEE alone, 6,862 for SUPERUSER in BMC's data).
     @JsonProperty("filter")
-
-    @Size(min = 1, max = 500)
+    @Size(min = 1)
     private String filter = null;
 
 
