@@ -42,4 +42,7 @@ public class CollectedReceipt {
 	private Double advancePayment;
 
 	private Double regularPayment;
+
+	/** egcl_payment.paymentmode (CASH, CHEQUE, DD, ...): the eMarket ledger shows it as the transaction's flag. */
+	private String paymentMode;
 }

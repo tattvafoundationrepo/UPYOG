@@ -78,7 +78,7 @@ class CollectedReceiptsQueryBuilderTest {
 		assertTrue(sql.indexOf("AND pd.receiptdate >= ?") < receiptsEnd, "period filter must sit inside the receipts CTE");
 		assertEquals(2, sql.split(Pattern.quote("WHERE bdt.billid IN (SELECT bill_id FROM receipts)"), -1).length - 1,
 				"both per-bill totals must be scoped to the receipts' bills");
-		assertEquals(Arrays.asList("mh.mumbai", "TX.Emarket_Rental_Fees", "5000004942rf", "5000004942lf", 1_700_000_000_000L), params);
+		assertEquals(Arrays.asList("mh.mumbai", "mh.mumbai.%", "TX.Emarket_Rental_Fees", "5000004942rf", "5000004942lf", 1_700_000_000_000L), params);
 		assertEquals(params.size(), placeholders(sql));
 	}
 
@@ -90,7 +90,7 @@ class CollectedReceiptsQueryBuilderTest {
 		String legacySql = builder.getCollectedReceiptsQuery(criteria(), new ArrayList<>(), false);
 
 		assertEquals(outerColumns(legacySql), outerColumns(scopedSql));
-		assertEquals(18, outerColumns(scopedSql).size());
+		assertEquals(19, outerColumns(scopedSql).size()); // 18 + paymentmode (02-12-2026)
 	}
 
 	@Test
@@ -102,19 +102,99 @@ class CollectedReceiptsQueryBuilderTest {
 		String sql = builder.getCollectedReceiptsQuery(criteria, params, false);
 
 		assertEquals(DemandQueryBuilder.COLLECTED_RECEIPT_QUERY + " AND pd.businessservice IN ( ? ) ORDER BY pd.receiptdate DESC", sql);
-		assertEquals(Arrays.asList("mh.mumbai", "TX.Emarket_Rental_Fees"), params);
+		assertEquals(Arrays.asList("mh.mumbai", "mh.mumbai.%", "TX.Emarket_Rental_Fees"), params);
 	}
 
 	@Test
-	void mergedSearch_keepsTheLegacyQueryText_evenWithConsumerCodes() {
+	void mergedSearchWithConsumerCodes_isScopedToTheReceiptsBills() {
 		DemandCriteria criteria = criteria();
 		criteria.setConsumerCode(new LinkedHashSet<>(Arrays.asList("5000004942")));
 		List<Object> params = new ArrayList<>();
 
 		String sql = builder.getCollectedReceiptsQuery(criteria, params, true);
 
-		assertEquals(DemandQueryBuilder.COLLECTED_RECEIPT_QUERY + " AND LEFT(bd.consumercode, 10) IN ( ? ) ORDER BY pd.receiptdate DESC", sql);
+		assertEquals(DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD + " AND LEFT(bd.consumercode, 10) IN ( ? )"
+				+ DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_TAIL, sql);
+		assertEquals(Arrays.asList("mh.mumbai", "mh.mumbai.%", "5000004942"), params);
+	}
+
+	@Test
+	void mergedLedgerSearch_likeAndPeriod_isScoped_withFiltersInsideTheReceiptsCte() {
+		DemandCriteria criteria = criteria();
+		criteria.setBusinessServices(new LinkedHashSet<>(Arrays.asList("TX.Emarket_Rental_Fees", "TX.Emarket_License_Fees")));
+		criteria.setConsumerCodeLike("6000000044");
+		criteria.setPeriodFrom(1_774_981_800_000L);
+		List<Object> params = new ArrayList<>();
+
+		String sql = builder.getCollectedReceiptsQuery(criteria, params, true);
+
+		assertTrue(sql.startsWith(DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD));
+		assertTrue(sql.endsWith(DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_TAIL));
+		int receiptsEnd = sql.indexOf(" ), bill_periods AS (");
+		assertTrue(sql.indexOf("AND bd.consumercode LIKE ?") < receiptsEnd);
+		assertTrue(sql.indexOf("AND pd.receiptdate >= ?") < receiptsEnd);
+		assertEquals(Arrays.asList("mh.mumbai", "mh.mumbai.%", "TX.Emarket_Rental_Fees", "TX.Emarket_License_Fees",
+				"%6000000044%", 1_774_981_800_000L), params);
+		assertEquals(params.size(), placeholders(sql));
+	}
+
+	@Test
+	void mergedSearchWithPeriodOnly_isScoped() {
+		DemandCriteria criteria = criteria();
+		criteria.setPeriodTo(1_800_000_000_000L);
+
+		assertTrue(builder.getCollectedReceiptsQuery(criteria, new ArrayList<>(), true)
+				.startsWith(DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD));
+	}
+
+	@Test
+	void mergedSearchWithNoFilterAtAll_keepsTheLegacyQueryText() {
+		DemandCriteria criteria = criteria();
+		criteria.setBusinessServices(new LinkedHashSet<>(Arrays.asList("TX.Emarket_Rental_Fees")));
+		List<Object> params = new ArrayList<>();
+
+		String sql = builder.getCollectedReceiptsQuery(criteria, params, true);
+
+		assertEquals(DemandQueryBuilder.COLLECTED_RECEIPT_QUERY + " AND pd.businessservice IN ( ? ) ORDER BY pd.receiptdate DESC", sql);
 		assertFalse(sql.contains("receipts AS"));
-		assertEquals(Arrays.asList("mh.mumbai", "5000004942"), params);
+	}
+
+	@org.junit.jupiter.api.Test
+	void wardReceiptsAreIncluded() {
+		// CFC ward counters store the payment under mh.mumbai.zone1.wardX while the bill stays under mh.mumbai.
+		for (String sql : new String[] { DemandQueryBuilder.COLLECTED_RECEIPT_QUERY, DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD }) {
+			assertTrue(sql.contains("INNER JOIN egcl_bill bd ON pd.billid = bd.id "), sql);
+			assertFalse(sql.contains("pd.tenantid = bd.tenantid"), "the bill keeps the city tenant; never join it on the payment's");
+			assertTrue(sql.endsWith("WHERE (p.tenantid = ? OR p.tenantid LIKE ?) "), sql);
+		}
+	}
+
+	@Test
+	void wildcardsInTheTenantAreMatchedLiterally() {
+		DemandCriteria criteria = criteria();
+		criteria.setTenantId("%");
+		List<Object> params = new ArrayList<>();
+		builder.getCollectedReceiptsQuery(criteria, params, false);
+		assertEquals(Arrays.asList("%", "\\%.%"), params);
+
+		assertEquals("mh.mumbai", DemandQueryBuilder.escapeLikeLiteral("mh.mumbai"));
+		assertEquals("a\\_b\\\\c", DemandQueryBuilder.escapeLikeLiteral("a_b\\c"));
+	}
+
+	@Test
+	void nullTenantBindsNullForBothTenantPlaceholders() {
+		DemandCriteria criteria = new DemandCriteria();
+		List<Object> params = new ArrayList<>();
+		builder.getCollectedReceiptsQuery(criteria, params, false);
+		assertEquals(Arrays.asList(null, null), params);
+	}
+
+	@org.junit.jupiter.api.Test
+	void everyReceiptShapeCarriesThePaymentMode() {
+		// CollectedReceiptsRowMapper reads "paymentmode" from whichever query ran.
+		assertTrue(DemandQueryBuilder.COLLECTED_RECEIPT_QUERY.contains("p.paymentmode, "));
+		assertTrue(DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD.contains("p.paymentmode, "));
+		assertTrue(DemandQueryBuilder.COLLECTED_RECEIPT_BY_CONSUMER_QUERY_TAIL.contains("r.paymentmode, "));
 	}
 }
+

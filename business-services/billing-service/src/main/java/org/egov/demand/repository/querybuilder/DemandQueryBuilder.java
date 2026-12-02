@@ -158,16 +158,17 @@ public class DemandQueryBuilder {
 			"p.transactionnumber, " +
 			"p.additionaldetails, " +
 			"p.totalamountpaid, " +
+			"p.paymentmode, " +
 			"bp.fromperiod, " +
 			"bp.toperiod, " +
 			"COALESCE(ba.advancepayment, 0) as advancepayment, " +
 			"COALESCE(ba.regularpayment, 0) as regularpayment " +
 			"FROM egcl_payment p " +
 			"INNER JOIN egcl_paymentdetail pd ON p.id = pd.paymentid AND p.tenantid = pd.tenantid " +
-			"INNER JOIN egcl_bill bd ON pd.billid = bd.id AND pd.tenantid = bd.tenantid " +
+			"INNER JOIN egcl_bill bd ON pd.billid = bd.id " +
 			"LEFT JOIN bill_periods bp ON bd.id = bp.billid AND bd.tenantid = bp.tenantid " +
 			"LEFT JOIN bill_amounts ba ON bd.id = ba.billid AND bd.tenantid = ba.tenantid " +
-			"WHERE p.tenantid = ? ";
+			"WHERE (p.tenantid = ? OR p.tenantid LIKE ?) ";
 
 	/*
 	 * COLLECTED_RECEIPT_QUERY for a consumer-code search (demand/_search from the eMarket CFC screen and the
@@ -199,12 +200,13 @@ public class DemandQueryBuilder {
 			"p.transactionnumber, " +
 			"p.additionaldetails, " +
 			"p.totalamountpaid, " +
+			"p.paymentmode, " +
 			"bd.id as bill_id, " +
 			"bd.tenantid as bill_tenantid " +
 			"FROM egcl_payment p " +
 			"INNER JOIN egcl_paymentdetail pd ON p.id = pd.paymentid AND p.tenantid = pd.tenantid " +
-			"INNER JOIN egcl_bill bd ON pd.billid = bd.id AND pd.tenantid = bd.tenantid " +
-			"WHERE p.tenantid = ? ";
+			"INNER JOIN egcl_bill bd ON pd.billid = bd.id " +
+			"WHERE (p.tenantid = ? OR p.tenantid LIKE ?) ";
 
 	public static final String COLLECTED_RECEIPT_BY_CONSUMER_QUERY_TAIL = " ), " +
 			"bill_periods AS ( " +
@@ -243,6 +245,7 @@ public class DemandQueryBuilder {
 			"r.transactionnumber, " +
 			"r.additionaldetails, " +
 			"r.totalamountpaid, " +
+			"r.paymentmode, " +
 			"bp.fromperiod, " +
 			"bp.toperiod, " +
 			"COALESCE(ba.advancepayment, 0) as advancepayment, " +
@@ -306,6 +309,10 @@ public class DemandQueryBuilder {
 			+ "               'minimumAmountPayable', di.minimumamountpayable, "
 			+ "               'billExpiryTime', di.billexpirytime, 'fixedBillExpiryDate', di.fixedBillExpiryDate, "
 			+ "               'additionalDetails', di.demand_additionaldetails, "
+			// Each demand's own audit (BMC 02-12-2026 point 7): the licence-level first_created_time /
+			// last_modified_time below cannot show when or by whom one demand was raised or reversed.
+			+ "               'auditDetails', json_build_object('createdBy', di.createdby, 'createdTime', di.createdtime, "
+			+ "                   'lastModifiedBy', di.lastmodifiedby, 'lastModifiedTime', di.lastmodifiedtime), "
 			+ "               'demandDetails', dt.demand_details "
 			+ "           ) ORDER BY di.taxperiodfrom) AS service_demands, "
 			+ "           SUM(CASE WHEN di.status='ACTIVE' THEN dt.tax_total ELSE 0 END) AS svc_tax_total, "
@@ -649,16 +656,32 @@ public class DemandQueryBuilder {
 		return query.toString();
 	}
 
+	/** {@code value} as a literal inside a LIKE pattern (PostgreSQL's default escape character is the backslash). */
+	static String escapeLikeLiteral(String value) {
+		return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+	}
+
 	public String getCollectedReceiptsQuery(DemandCriteria demandCriteria, List<Object> preparedStatementValues, Boolean isMerged) {
 
-		// Consumer-code searches total only their own bills; see COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD.
-		boolean scopedToConsumerBills = !Boolean.TRUE.equals(isMerged)
-				&& !CollectionUtils.isEmpty(demandCriteria.getConsumerCode());
+		// Selective searches total only their own bills; see COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD. A merged
+		// search (the eMarket ledger) with a consumer filter or a period now takes that shape too: once ward
+		// receipts are matched (tenant OR tenant.%), the legacy shape took 5-7 s on sundeep for one licence or
+		// one financial year, the scoped one 0.5-2 s, with identical rows (02-12-2026). A search with no
+		// filter at all keeps the legacy shape, which stays faster there (59 s vs 68-79 s, 418k receipts).
+		boolean scopedToConsumerBills = Boolean.TRUE.equals(isMerged)
+				? !CollectionUtils.isEmpty(demandCriteria.getConsumerCode())
+						|| (demandCriteria.getConsumerCodeLike() != null && !demandCriteria.getConsumerCodeLike().isEmpty())
+						|| demandCriteria.getPeriodFrom() != null || demandCriteria.getPeriodTo() != null
+				: !CollectionUtils.isEmpty(demandCriteria.getConsumerCode());
 
 		StringBuilder query = new StringBuilder(
 				scopedToConsumerBills ? COLLECTED_RECEIPT_BY_CONSUMER_QUERY_HEAD : COLLECTED_RECEIPT_QUERY);
 		
+		// The tenant itself and every ward tenant under it: CFC ward counters store their payments under the ward
+		// (e.g. mh.mumbai.zone1.wardd) while demands and bills stay under the city. A ward tenant matches itself only.
 		preparedStatementValues.add(demandCriteria.getTenantId());
+		// The tenant is request input: escape LIKE wildcards so "%" or "_" in it can never widen the match to other tenants.
+		preparedStatementValues.add(demandCriteria.getTenantId() == null ? null : escapeLikeLiteral(demandCriteria.getTenantId()) + ".%");
 		
 		// Filter by business service
 		if (!CollectionUtils.isEmpty(demandCriteria.getBusinessServices())) {
