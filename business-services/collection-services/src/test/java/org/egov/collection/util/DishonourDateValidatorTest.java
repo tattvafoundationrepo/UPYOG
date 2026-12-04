@@ -55,6 +55,7 @@ public class DishonourDateValidatorTest {
 
     @Test
     public void validDatesPassIncludingBothBoundaries() {
+        // 2026-09-20 is the receipt day (the floor) and 2026-09-29 today (the ceiling).
         for (String ok : new String[] { "2026-09-20", "2026-09-25", "2026-09-29" }) {
             ObjectNode d = details(ok);
             DishonourDateValidator.validate(d, RECEIPT, TODAY);
@@ -74,14 +75,46 @@ public class DishonourDateValidatorTest {
         reject(details("2026-09-30"), RECEIPT);
     }
 
-    /** Past dates are selectable without the old receipt-day floor (BMC, 05-10-2026). */
+    /** BMC 02-12-2026 points 6/8: not before the day the receipt was collected. */
     @Test
-    public void dateBeforeTheReceiptIsAccepted() {
-        for (String ok : new String[] { "2026-09-19", "2026-01-15", "2000-01-01" }) {
-            ObjectNode d = details(ok);
-            DishonourDateValidator.validate(d, RECEIPT, TODAY);
-            assertEquals(ok, d.get("dishonourDate").asText());
+    public void dateBeforeTheReceiptIsRejected() {
+        for (String bad : new String[] { "2026-09-19", "2026-01-15", "2000-01-01" }) {
+            String message = reject(details(bad), RECEIPT);
+            org.junit.jupiter.api.Assertions.assertTrue(message.contains("collection date 2026-09-20"), message);
         }
+    }
+
+    /** The receipt day is read in IST: 19-09 20:00 UTC is 20-09 01:30 IST, so 19-09 is refused and 20-09 accepted. */
+    @Test
+    public void receiptDayIsTheIstDay() {
+        long earlyMorningIst = ist("2026-09-20T01:30");
+        reject(details("2026-09-19"), earlyMorningIst);
+        DishonourDateValidator.validate(details("2026-09-20"), earlyMorningIst, TODAY);
+    }
+
+    /** A receipt collected today may be dishonoured today, and only today. */
+    @Test
+    public void receiptCollectedTodayAllowsOnlyToday() {
+        long thisMorning = ist("2026-09-29T09:15");
+        DishonourDateValidator.validate(details("2026-09-29"), thisMorning, TODAY);
+        reject(details("2026-09-28"), thisMorning);
+        reject(details("2026-09-30"), thisMorning);
+    }
+
+    /** SAP-migrated receipt from years back: any day from its collection day to today. */
+    @Test
+    public void oldMigratedReceiptKeepsItsWholeWindow() {
+        long sapReceipt = ist("2019-06-10T00:00");
+        DishonourDateValidator.validate(details("2019-06-10"), sapReceipt, TODAY);
+        DishonourDateValidator.validate(details("2024-02-29"), sapReceipt, TODAY);
+        reject(details("2019-06-09"), sapReceipt);
+    }
+
+    /** No usable receipt time (null or 0): only the typo guard and the future check apply. */
+    @Test
+    public void unknownReceiptDayFallsBackToTheTypoGuard() {
+        DishonourDateValidator.validate(details("2000-01-01"), 0L, TODAY);
+        reject(details("1999-12-31"), 0L);
     }
 
     @Test
@@ -110,6 +143,8 @@ public class DishonourDateValidatorTest {
     public void financialYearBoundaryIsAPlainDay() {
         LocalDate aprilSecond = LocalDate.of(2026, 4, 2);
         DishonourDateValidator.validate(details("2026-03-31"), ist("2026-03-30T12:00"), aprilSecond);
+        // Collected on 31-03, bounced on 01-04 (next financial year): allowed.
+        DishonourDateValidator.validate(details("2026-04-01"), ist("2026-03-31T16:00"), aprilSecond);
     }
 
     @Test
@@ -163,6 +198,7 @@ public class DishonourDateValidatorTest {
     public void sameDayAsALateEveningReceiptIsAllowed() {
         long lateReceipt = ist("2026-09-25T23:50");
         DishonourDateValidator.validate(details("2026-09-25"), lateReceipt, LocalDate.of(2026, 9, 25));
-        DishonourDateValidator.validate(details("2026-09-24"), lateReceipt, LocalDate.of(2026, 9, 25));
+        // The day before the receipt is refused even though the instant is only minutes away from midnight.
+        reject(details("2026-09-24"), lateReceipt);
     }
 }
