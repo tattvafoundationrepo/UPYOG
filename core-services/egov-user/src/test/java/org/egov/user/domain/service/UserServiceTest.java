@@ -291,6 +291,57 @@ public class UserServiceTest {
         userService.updateWithoutOtpValidation(domainUser, getValidRequestInfo());
     }
 
+    @Test
+    public void test_should_audit_update_without_otp_validation_as_requester_when_user_info_has_id() {
+        final User userToUpdate = validDomainUser(false).toBuilder().uuid("existing-uuid").build();
+        final User existingUser = User.builder().id(456L).uuid("existing-uuid").accountLocked(false).build();
+        final RequestInfo requestInfo = RequestInfo.builder().userInfo(org.egov.common.contract.request.User.builder()
+                .id(123L).uuid("requester-uuid").build()).build();
+        stubUpdateWithoutOtpValidation(userToUpdate, existingUser, requestInfo);
+
+        userService.updateWithoutOtpValidation(userToUpdate, requestInfo);
+
+        verify(userRepository).update(userToUpdate, existingUser, 123L, "requester-uuid");
+    }
+
+    /*
+     * Regression: login lock/unlock (CustomAuthenticationProvider) sends userInfo without an id, which threw an NPE.
+     */
+    @Test
+    public void test_should_audit_update_without_otp_validation_as_updated_user_when_user_info_has_no_id() {
+        final User userToUpdate = validDomainUser(false).toBuilder().uuid("existing-uuid").build();
+        final User existingUser = User.builder().id(456L).uuid("existing-uuid").accountLocked(false).build();
+        final RequestInfo requestInfo = RequestInfo.builder().userInfo(org.egov.common.contract.request.User.builder()
+                .uuid("existing-uuid").build()).build();
+        stubUpdateWithoutOtpValidation(userToUpdate, existingUser, requestInfo);
+
+        userService.updateWithoutOtpValidation(userToUpdate, requestInfo);
+
+        verify(userRepository).update(userToUpdate, existingUser, 456L, "existing-uuid");
+    }
+
+    /*
+     * Regression: a call to /users/_updatenovalidate without userInfo in RequestInfo threw an NPE.
+     */
+    @Test
+    public void test_should_audit_update_without_otp_validation_as_updated_user_when_user_info_is_absent() {
+        final User userToUpdate = validDomainUser(false).toBuilder().uuid("existing-uuid").build();
+        final User existingUser = User.builder().id(456L).uuid("existing-uuid").accountLocked(false).build();
+        final RequestInfo requestInfo = RequestInfo.builder().build();
+        stubUpdateWithoutOtpValidation(userToUpdate, existingUser, requestInfo);
+
+        userService.updateWithoutOtpValidation(userToUpdate, requestInfo);
+
+        verify(userRepository).update(userToUpdate, existingUser, 456L, "existing-uuid");
+    }
+
+    private void stubUpdateWithoutOtpValidation(User userToUpdate, User existingUser, RequestInfo requestInfo) {
+        when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(existingUser));
+        when(encryptionDecryptionUtil.encryptObject(userToUpdate, "User", User.class)).thenReturn(userToUpdate);
+        when(encryptionDecryptionUtil.decryptObject(existingUser, "UserSelf", User.class, requestInfo))
+                .thenReturn(existingUser);
+    }
+
     @Test(expected = UserNotFoundException.class)
     public void test_should_throw_exception_on_partial_update_when_id_is_not_present() {
         final User user = User.builder().uuid(null).build();
@@ -442,7 +493,7 @@ public class UserServiceTest {
                 .otpReference("123456")
                 .build();
         when(otpRepository.isOtpValidationComplete(any())).thenReturn(true);
-        final User domainUser = User.builder().type(UserType.SYSTEM).build();
+        final User domainUser = User.builder().type(UserType.SYSTEM).id(123L).build();
         when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(domainUser));
         when(encryptionDecryptionUtil.encryptObject(domainUser, "User", User.class)).thenReturn(domainUser);
         when(encryptionDecryptionUtil.decryptObject(domainUser, "User", User.class, getValidRequestInfo())).thenReturn(domainUser);
@@ -472,8 +523,10 @@ public class UserServiceTest {
         final User domainUser = mock(User.class);
         when(domainUser.getPassword()).thenReturn("P@ssw0rd");
         when(domainUser.getType()).thenReturn(UserType.SYSTEM);
+        when(domainUser.getId()).thenReturn(123L);
         when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(domainUser));
         when(encryptionDecryptionUtil.decryptObject(domainUser, "User", User.class, getValidRequestInfo())).thenReturn(domainUser);
+        when(encryptionDecryptionUtil.encryptObject(domainUser, "User", User.class)).thenReturn(domainUser);
         when(userService.encryptPwd(anyString())).thenReturn("P@ssw0rd");
         userService.updatePasswordForNonLoggedInUser(request, getValidRequestInfo());
 
@@ -580,6 +633,28 @@ public class UserServiceTest {
         userService.updatePasswordForNonLoggedInUser(request, getValidRequestInfo());
 
         verify(userRepository).update(domainUser, domainUser,domainUser.getId(), domainUser.getUuid() );
+    }
+
+    /*
+     * Regression: the forgot-password flow is called without a logged-in user, so RequestInfo carries no userInfo.
+     * The audit (last modified by) must come from the user whose password is reset, otherwise this throws an NPE.
+     */
+    @Test
+    public void test_should_update_password_for_non_logged_in_user_when_request_info_has_no_user_info() {
+        final NonLoggedInUserUpdatePasswordRequest request = NonLoggedInUserUpdatePasswordRequest.builder()
+                .userName("mobileNumber").tenantId("tenant").type(UserType.CITIZEN).otpReference("otpReference")
+                .newPassword("nEwP@ssw0rd")
+                .build();
+        final RequestInfo requestInfoWithoutUserInfo = RequestInfo.builder().build();
+        final User domainUser = User.builder().type(UserType.SYSTEM).id(123L).uuid("user-uuid").build();
+        when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(domainUser));
+        when(encryptionDecryptionUtil.decryptObject(domainUser, "User", User.class, requestInfoWithoutUserInfo))
+                .thenReturn(domainUser);
+        when(encryptionDecryptionUtil.encryptObject(domainUser, "User", User.class)).thenReturn(domainUser);
+
+        userService.updatePasswordForNonLoggedInUser(request, requestInfoWithoutUserInfo);
+
+        verify(userRepository).update(domainUser, domainUser, 123L, "user-uuid");
     }
 
     private org.egov.user.domain.model.User validDomainUser(boolean otpValidationMandatory) {
