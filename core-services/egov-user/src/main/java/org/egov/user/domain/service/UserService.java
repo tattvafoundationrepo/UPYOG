@@ -383,7 +383,13 @@ public class UserService {
             user = encryptionDecryptionUtil.encryptObject(user, "User", User.class);
             userRepository.update(user, existingUser,requestInfo.getUserInfo().getId(), requestInfo.getUserInfo().getUuid() );
         /* encrypt */
-
+        user = encryptionDecryptionUtil.encryptObject(user, "User", User.class);
+        /* login lock/unlock and calls without a logged-in user carry no requester id: audit as the updated user */
+        final boolean hasRequesterId = !isNull(requestInfo) && !isNull(requestInfo.getUserInfo())
+                && !isNull(requestInfo.getUserInfo().getId());
+        final Long lastModifiedById = hasRequesterId ? requestInfo.getUserInfo().getId() : existingUser.getId();
+        final String lastModifiedByUuid = hasRequesterId ? requestInfo.getUserInfo().getUuid() : existingUser.getUuid();
+        userRepository.update(user, existingUser, lastModifiedById, lastModifiedByUuid);
 
         // If user is being unlocked via update, reset failed login attempts
         if (user.getAccountLocked() != null && !user.getAccountLocked() && existingUser.getAccountLocked())
