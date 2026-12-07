@@ -380,8 +380,6 @@ public class UserService {
             user.validateUserModification();
             validatePassword(user.getPassword());
             user.setPassword(encryptPwd(user.getPassword()));
-            user = encryptionDecryptionUtil.encryptObject(user, "User", User.class);
-            userRepository.update(user, existingUser,requestInfo.getUserInfo().getId(), requestInfo.getUserInfo().getUuid() );
         /* encrypt */
         user = encryptionDecryptionUtil.encryptObject(user, "User", User.class);
         /* login lock/unlock and calls without a logged-in user carry no requester id: audit as the updated user */
@@ -512,7 +510,7 @@ public class UserService {
         /* encrypt here */
         /* encrypted value is stored in DB*/
         user = encryptionDecryptionUtil.encryptObject(user, "User", User.class);
-        userRepository.update(user, user, requestInfo.getUserInfo().getId(), requestInfo.getUserInfo().getUuid());
+        userRepository.update(user, user, user.getId(), user.getUuid());
     }
 
 
