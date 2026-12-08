@@ -80,7 +80,8 @@ For endpoints which requires rate throttling, below mentioned property has to be
 
 ### Login audit and safe error responses
 
-`POST /user-otp/v1/_send`, `POST /user/authenticate`, and interactive
+`POST /user-otp/v1/_send`, `POST /user/authenticate`,
+`POST /bmc-service-v1/user/authenticate`, and interactive
 `POST /user/oauth/token` exchanges emit
 `LOGIN_AUDIT` JSON independently of `EVENTLOG_ENABLED` and the Kafka event URL whitelist.
 Kafka publishing remains controlled by its existing settings and is not needed for Grafana.
@@ -98,6 +99,8 @@ may not supply a username; it is left empty rather than inferred from token cont
 Encrypted browser usernames are not decrypted for auditing and are omitted when they
 do not fit the bounded identifier format. Internal token calls made by egov-user
 directly to itself do not pass through Zuul and are not counted twice.
+The legacy BMC endpoint receives encrypted usernames, so its `loginUser` is always
+empty; ciphertext must not appear as an identified user in Grafana.
 Token response bodies and streams are not read or modified by auditing. Credential
 request/response bodies, query strings, and referrers are excluded even when general
 event-body capture is enabled. Private, loopback, link-local, multicast,

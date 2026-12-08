@@ -136,8 +136,14 @@ public class EventLogRequestTest {
 
     @Test
     public void test_should_exclude_token_payloads_even_when_general_capture_is_enabled() {
+        assertCredentialPayloadsExcluded("/user/oauth/token");
+        assertCredentialPayloadsExcluded("/user/authenticate");
+        assertCredentialPayloadsExcluded("/bmc-service-v1/user/authenticate");
+    }
+
+    private void assertCredentialPayloadsExcluded(String path) {
         MockHttpServletRequest request = request();
-        request.setRequestURI("/user/oauth/token");
+        request.setRequestURI(path);
         request.setContentType("application/x-www-form-urlencoded");
         request.setParameter("grant_type", "password");
         request.setParameter("username", "test-user");
@@ -151,7 +157,7 @@ public class EventLogRequestTest {
 
         EventLogRequest event = EventLogRequest.fromRequestContext(requestContext, captureAll);
 
-        assertEquals("test-user", event.getLoginUser());
+        assertEquals(path.startsWith("/bmc-service-v1/") ? "" : "test-user", event.getLoginUser());
         assertNull(event.getRequestBody());
         assertNull(event.getResponseBody());
         assertNull(event.getQueryParams());

@@ -32,6 +32,7 @@ public class EventLogRequest {
     private static final String USER_OTP_SEND_URI = "/user-otp/v1/_send";
     private static final String USER_TOKEN_URI = "/user/oauth/token";
     private static final String USER_AUTHENTICATE_URI = "/user/authenticate";
+    private static final String BMC_AUTHENTICATE_URI = "/bmc-service-v1/user/authenticate";
 
     Object requestBody;
 
@@ -166,6 +167,9 @@ public class EventLogRequest {
     }
 
     private static String getLoginUser(RequestContext ctx, Object capturedBody) {
+        if (BMC_AUTHENTICATE_URI.equals(ctx.getRequest().getRequestURI())) {
+            return "";
+        }
         if (isAuthenticationRequest(ctx)) {
             return auditParameter(ctx, "username");
         }
@@ -217,7 +221,8 @@ public class EventLogRequest {
     private static boolean isAuthenticationRequest(RequestContext ctx) {
         return "POST".equalsIgnoreCase(ctx.getRequest().getMethod())
             && (USER_TOKEN_URI.equals(ctx.getRequest().getRequestURI())
-                || USER_AUTHENTICATE_URI.equals(ctx.getRequest().getRequestURI()));
+                || USER_AUTHENTICATE_URI.equals(ctx.getRequest().getRequestURI())
+                || BMC_AUTHENTICATE_URI.equals(ctx.getRequest().getRequestURI()));
     }
 
     private static String auditParameter(RequestContext ctx, String name) {

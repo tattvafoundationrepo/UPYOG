@@ -185,6 +185,36 @@ public class PostEventLogFilterTest {
     }
 
     @Test
+    public void test_should_audit_legacy_bmc_authentication_success_and_failure() throws Exception {
+        for (int status : new int[]{200, 400}) {
+            appender.list.clear();
+            MockHttpServletRequest request = tokenRequest("password");
+            request.setRequestURI("/bmc-service-v1/user/authenticate");
+            request.setParameter("username", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+            request.setParameter("password", "private-password");
+            RequestContext.getCurrentContext().setResponseStatusCode(status);
+            assertTrue(filter.shouldFilter());
+            filter.run();
+            JsonNode record = auditRecord();
+            assertEquals(status == 200 ? "LOGIN_COMPLETED" : "LOGIN_FAILED", record.path("eventType").asText());
+            assertEquals("/bmc-service-v1/user/authenticate", record.path("url").asText());
+            assertEquals("", record.path("loginUser").asText());
+            assertFalse(auditRecords().get(0).contains("AAAAAAAA"));
+            assertFalse(auditRecords().get(0).contains("private-"));
+        }
+    }
+
+    @Test
+    public void test_should_not_audit_legacy_bmc_get_or_prefix_matches() {
+        MockHttpServletRequest request = tokenRequest("password");
+        request.setRequestURI("/bmc-service-v1/user/authenticate/other");
+        assertFalse(filter.shouldFilter());
+        request.setRequestURI("/bmc-service-v1/user/authenticate");
+        request.setMethod("GET");
+        assertFalse(filter.shouldFilter());
+    }
+
+    @Test
     public void test_should_record_failed_login_separately() throws Exception {
         tokenRequest("password").setParameter("username", "test-user");
         RequestContext.getCurrentContext().setResponseStatusCode(400);
