@@ -73,13 +73,13 @@ public class UserController {
 
     /**
      * end-point to create the citizen with otp.Here otp is mandatory to create
-     * citizen.
+     * citizen. The user name and OTP may be RSA-encrypted (see {@link AcceptsEncryptedCredentials}).
      *
      * @param createUserRequest
      * @return
      */
     @PostMapping("/citizen/_create")
-    public Object createCitizen(@RequestBody @Valid CreateUserRequest createUserRequest) {
+    public Object createCitizen(@RequestBody @Valid @AcceptsEncryptedCredentials CreateUserRequest createUserRequest) {
         log.info("Received Citizen Registration Request  " + createUserRequest);
         User user = createUserRequest.toDomain(true);
         user.setOtpValidationMandatory(IsValidationMandatory);

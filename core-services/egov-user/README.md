@@ -48,6 +48,7 @@ NA
 a) `POST /citizen/_create`
 
 Create citizen with OTP validation. If `citizen.registration.withlogin.enabled` property in applications.properties is `true` then created citizen would be logged in automatically and he would get information to access platform services, ex:- auth token, refresh token etc.
+The user name and OTP may be sent RSA-encrypted with the key from `GET /auth/publickey`; plaintext is accepted as before.
 
 b) `POST /users/_createnovalidate`
 
@@ -89,6 +90,40 @@ Endpoint to logout session
 k) `POST /user/oauth/token`
 
 Endpoint for login. If the user is citizen the login is otp based else it is password based.
+
+The following endpoints harden login and password changes from the browser (`OAuthController`). Credential fields
+may be RSA-encrypted (RSA-OAEP, SHA-256) with the public key; plaintext over TLS is also accepted.
+
+l) `GET /auth/publickey`
+
+Returns `{publicKey}`: the base64 (X.509/SPKI) RSA public key the browser encrypts credentials with.
+
+m) `GET /auth/captcha`
+
+Returns `{captchaId, image}`: a server-generated CAPTCHA as a PNG data URI and an opaque, signed, single-use id
+(valid for `auth.captcha.ttl-seconds`).
+
+n) `POST /authenticate`
+
+Form-encoded login (`username`, `password`, `userType`, `tenantId`, `scope`, `grant_type`, `captchaId`,
+`captchaAnswer`). Employee logins must carry a valid CAPTCHA (`auth.captcha.required`); citizen OTP logins need
+none and are always made as `CITIZEN`. Returns the `/user/oauth/token` response. A new login ends the user's previous
+session (one active session per user).
+
+o) `POST /forget/_password`
+
+Forgot password for a user who is not logged in, authorised by OTP. Checks the password policy before the OTP is
+used, then calls `/password/nologin/_update`. Errors carry user-facing codes such as `INVALID_OTP`,
+`INVALID_PASSWORD`, `INVALID_USERNAME`.
+
+p) `POST /update/_password`
+
+Password change for the logged-in user. Checks the password policy, then calls `/password/_update`. Errors carry
+user-facing codes such as `INCORRECT_CURRENT_PASSWORD`, `INVALID_PASSWORD`.
+
+All of these except `/update/_password` are called before login, so the gateway must have them in its open-endpoints
+whitelist. With more than one replica, set `AUTH_RSA_PRIVATE_KEY` and `AUTH_CAPTCHA_HMAC_SECRET` from a secret
+shared by all replicas.
 
 
 ### Kafka Consumers

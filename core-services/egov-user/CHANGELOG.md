@@ -1,6 +1,13 @@
 # Changelog
 All notable changes to this module will be documented in this file.
 
+## Unreleased
+- Moved the browser login hardening from bmc-service-v1: `GET /auth/publickey`, `GET /auth/captcha`,
+  `POST /authenticate`, `POST /forget/_password` and `POST /update/_password` (RSA-encrypted credentials,
+  server-side CAPTCHA, one active session per user, clear password-update errors)
+- `POST /citizen/_create` accepts an RSA-encrypted user name and OTP
+- New configuration: `auth.rsa.private-key`, `auth.captcha.*`, `session.registry.*`, `egov.user.pwd.special.characters`
+
 ## 2.0.0 - 2025-04-20
 - Added 3 Api endpoints V2 for new address fields to create, update and search users
 - Added new address fields in address model and table - address2, houseNumber,houseName, streetName, landmark, locality
