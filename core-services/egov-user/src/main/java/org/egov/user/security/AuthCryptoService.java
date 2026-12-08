@@ -7,6 +7,7 @@ import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
 import java.security.PublicKey;
+import java.security.interfaces.RSAKey;
 import java.security.interfaces.RSAPrivateCrtKey;
 import java.security.spec.MGF1ParameterSpec;
 import java.security.spec.PKCS8EncodedKeySpec;
@@ -47,6 +48,7 @@ public class AuthCryptoService {
 
     private final PrivateKey privateKey;
     private final String publicKeyBase64; // X.509/SPKI, base64
+    private final int ciphertextLengthBytes; // RSA ciphertext is always exactly as long as the key's modulus
 
     public AuthCryptoService(@Value("${auth.rsa.private-key:}") String configuredPrivateKeyB64)
             throws GeneralSecurityException {
@@ -69,6 +71,7 @@ public class AuthCryptoService {
                     + "Set AUTH_RSA_PRIVATE_KEY (base64 PKCS#8) so all replicas share one key; otherwise "
                     + "logins routed to a different instance than the one that served the public key will fail.");
         }
+        ciphertextLengthBytes = (((RSAKey) privateKey).getModulus().bitLength() + Byte.SIZE - 1) / Byte.SIZE;
     }
 
     /** Base64 (X.509/SPKI) public key for the browser to import and encrypt with. */
@@ -94,6 +97,24 @@ public class AuthCryptoService {
         } catch (IllegalArgumentException | GeneralSecurityException e) {
             // Not RSA ciphertext for this key: treat as plaintext (accept-both). Never log the value.
             return value;
+        }
+    }
+
+    /**
+     * Whether {@code value} has the shape of RSA ciphertext for this service's key size: base64 of exactly the key's
+     * ciphertext length. Applied to what {@link #maybeDecrypt} returned, it recognises ciphertext that this key could
+     * not decrypt: encrypted with a public key this instance does not hold (served by an instance that has since
+     * restarted with a new ephemeral key, or by another replica). Credentials such as passwords and OTPs are far
+     * shorter in plaintext, so a decrypted value never has this shape.
+     */
+    public boolean looksLikeCiphertext(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        try {
+            return Base64.getDecoder().decode(value).length == ciphertextLengthBytes;
+        } catch (IllegalArgumentException e) {
+            return false; // not base64
         }
     }
 }

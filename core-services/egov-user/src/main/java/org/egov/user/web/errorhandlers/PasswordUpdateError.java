@@ -11,10 +11,13 @@ import org.egov.tracer.model.CustomException;
  */
 public enum PasswordUpdateError {
 
+    // The page encrypted the request with a public key this instance does not hold (see AuthCryptoService).
+    ENCRYPTION_KEY_MISMATCH("This page is out of date. Please refresh the page and try again."),
     MANDATORY_FIELDS_MISSING("Required details are missing: %s."),
     PASSWORD_MISMATCH("New password and confirm password do not match."),
     INVALID_PASSWORD("The new password does not meet the password requirements. %s"),
-    INVALID_OTP("The OTP you entered is wrong or has expired. Please enter the correct OTP or request a new one."),
+    INVALID_OTP("The OTP you entered is incorrect. Please enter the correct OTP."),
+    OTP_EXPIRED("The OTP has expired. Please resend the OTP and try again."),
     INVALID_USERNAME("No account was found for the username you entered. Please check the username and try again."),
     INCORRECT_CURRENT_PASSWORD("The current password you entered is incorrect."),
     PASSWORD_UPDATE_NOT_ALLOWED("Password change is not available for this account type."),

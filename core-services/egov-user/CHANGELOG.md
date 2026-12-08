@@ -7,6 +7,11 @@ All notable changes to this module will be documented in this file.
   server-side CAPTCHA, one active session per user, clear password-update errors)
 - `POST /citizen/_create` accepts an RSA-encrypted user name and OTP
 - New configuration: `auth.rsa.private-key`, `auth.captcha.*`, `session.registry.*`, `egov.user.pwd.special.characters`
+- `POST /forget/_password` tells an expired OTP (`OTP_EXPIRED`) from a wrong one (`INVALID_OTP`). egov-otp rejects
+  both alike, so egov-user compares a rejected OTP with the user's latest expired OTPs in egov-otp's `eg_token` table
+  (read-only; needs egov-user and egov-otp on the same database)
+- `POST /forget/_password` and `POST /update/_password` answer `ENCRYPTION_KEY_MISMATCH` instead of a misleading
+  `PASSWORD_MISMATCH` when the page encrypted the request with a public key this instance does not hold
 
 ## 2.0.0 - 2025-04-20
 - Added 3 Api endpoints V2 for new address fields to create, update and search users

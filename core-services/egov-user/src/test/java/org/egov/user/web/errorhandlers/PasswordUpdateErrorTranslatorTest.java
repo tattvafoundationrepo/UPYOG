@@ -44,9 +44,9 @@ public class PasswordUpdateErrorTranslatorTest {
     public void translateForgotPassword_wrongOrExpiredOtp_returnsInvalidOtp() {
         CustomException error = present(translator.translateForgotPassword(WRONG_OTP_BODY));
 
+        // egov-otp answers both alike; OAuthController then turns an expired one into OTP_EXPIRED.
         assertEquals("INVALID_OTP", error.getCode());
-        assertEquals("The OTP you entered is wrong or has expired. Please enter the correct OTP or request a new one.",
-                error.getMessage());
+        assertEquals("The OTP you entered is incorrect. Please enter the correct OTP.", error.getMessage());
     }
 
     @Test

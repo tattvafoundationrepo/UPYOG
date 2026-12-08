@@ -16,6 +16,12 @@ import static org.mockito.Mockito.verifyZeroInteractions;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.spec.MGF1ParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -24,12 +30,18 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
+import javax.crypto.Cipher;
 import javax.crypto.Mac;
+import javax.crypto.spec.OAEPParameterSpec;
+import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.egov.common.contract.request.RequestInfo;
 import org.egov.tracer.model.CustomException;
 import org.egov.tracer.model.ErrorRes;
+import org.egov.user.domain.model.NonLoggedInUserUpdatePasswordRequest;
 import org.egov.user.domain.model.enums.UserType;
+import org.egov.user.domain.service.OtpExpiryService;
 import org.egov.user.security.AuthCryptoService;
 import org.egov.user.security.CaptchaService;
 import org.egov.user.security.SessionRegistryService;
@@ -47,6 +59,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.security.oauth2.common.DefaultOAuth2AccessToken;
 import org.springframework.security.oauth2.common.OAuth2AccessToken;
 import org.springframework.security.oauth2.provider.token.TokenStore;
@@ -74,9 +87,12 @@ public class OAuthControllerTest {
     private static final String INVALID_CAPTCHA = "invalid_captcha";
 
     private static final String UPSTREAM_OK = "{\"responseInfo\":{\"status\":\"200\"}}";
+    // egov-otp's answer for a wrong OTP and for an expired one alike.
     private static final String WRONG_OTP_BODY = "{\"ResponseInfo\":null,\"error\":{\"code\":400,"
             + "\"message\":\"OTP validation unsuccessful\","
             + "\"fields\":[{\"code\":\"OTP.VALIDATION_UNSUCCESSFUL\",\"message\":\"OTP validation unsuccessful\"}]}}";
+    private static final String USER_NOT_FOUND_BODY = "{\"Errors\":[{\"code\":\"UserNotFoundException\","
+            + "\"message\":\"An unhandled exception occurred on the server\"}]}";
     private static final String WRONG_CURRENT_PASSWORD_BODY = "{\"Errors\":[{\"code\":\"PasswordMismatchException\","
             + "\"message\":\"An unhandled exception occurred on the server\"}]}";
     private static final String UNRECOGNISED_BODY = "{\"Errors\":[{\"code\":\"NullPointerException\"}]}";
@@ -84,22 +100,29 @@ public class OAuthControllerTest {
     private RestTemplate restTemplate;
     private TokenStore tokenStore;
     private AuthCryptoService authCryptoService;
+    private OtpExpiryService otpExpiryService;
     private OAuthController controller;
 
     @Before
     public void setUp() {
         restTemplate = mock(RestTemplate.class);
         tokenStore = mock(TokenStore.class);
+        otpExpiryService = mock(OtpExpiryService.class);
         authCryptoService = mock(AuthCryptoService.class);
         when(authCryptoService.maybeDecrypt(anyString())).thenAnswer(invocation -> invocation.getArguments()[0]);
 
-        controller = new OAuthController(authCryptoService, new CaptchaService(SECRET, 6, 120L), inMemoryRegistry(),
-                new PasswordUpdateValidator(8, 15, "@#$%"), new PasswordUpdateErrorTranslator(new ObjectMapper()),
-                tokenStore);
-        ReflectionTestUtils.setField(controller, "restTemplate", restTemplate);
-        ReflectionTestUtils.setField(controller, "userHost", USER_HOST);
-        ReflectionTestUtils.setField(controller, "captchaRequired", true);
-        ReflectionTestUtils.setField(controller, "logoutRetryBackoffMs", 0L); // no real sleeping between retries
+        controller = controllerWith(authCryptoService);
+    }
+
+    private OAuthController controllerWith(AuthCryptoService crypto) {
+        OAuthController oAuthController = new OAuthController(crypto, new CaptchaService(SECRET, 6, 120L),
+                inMemoryRegistry(), new PasswordUpdateValidator(8, 15, "@#$%"),
+                new PasswordUpdateErrorTranslator(new ObjectMapper()), tokenStore, otpExpiryService);
+        ReflectionTestUtils.setField(oAuthController, "restTemplate", restTemplate);
+        ReflectionTestUtils.setField(oAuthController, "userHost", USER_HOST);
+        ReflectionTestUtils.setField(oAuthController, "captchaRequired", true);
+        ReflectionTestUtils.setField(oAuthController, "logoutRetryBackoffMs", 0L); // no real sleeping between retries
+        return oAuthController;
     }
 
     // ── Bootstrap endpoints ─────────────────────────────────────────────────────────────────────────────────
@@ -408,10 +431,100 @@ public class OAuthControllerTest {
     @Test
     public void forgetPassword_withWrongOtp_throwsInvalidOtp() {
         whenPasswordUpdateSentTo(FORGOT_URL).thenThrow(clientError(HttpStatus.BAD_REQUEST, WRONG_OTP_BODY));
+        whenOtpExpiryChecked().thenReturn(false);
 
         CustomException error = rejection(() -> controller.forgetPassword(forgotRequest("Bmc@2026")));
 
         assertEquals("INVALID_OTP", error.getCode());
+        assertEquals("The OTP you entered is incorrect. Please enter the correct OTP.", error.getMessage());
+    }
+
+    @Test
+    public void forgetPassword_withExpiredOtp_throwsOtpExpired() {
+        whenPasswordUpdateSentTo(FORGOT_URL).thenThrow(clientError(HttpStatus.BAD_REQUEST, WRONG_OTP_BODY));
+        whenOtpExpiryChecked().thenReturn(true);
+
+        CustomException error = rejection(() -> controller.forgetPassword(forgotRequest("Bmc@2026")));
+
+        assertEquals("OTP_EXPIRED", error.getCode());
+        assertEquals("The OTP has expired. Please resend the OTP and try again.", error.getMessage());
+    }
+
+    @Test
+    public void forgetPassword_withRejectedOtp_checksExpiryForTheDecryptedOtpOfThatUser() {
+        when(authCryptoService.maybeDecrypt("cipher-otp")).thenReturn("123456");
+        whenPasswordUpdateSentTo(FORGOT_URL).thenThrow(clientError(HttpStatus.BAD_REQUEST, WRONG_OTP_BODY));
+        ForgotPasswordRequest request = forgotRequest("Bmc@2026");
+        request.setOtpReference("cipher-otp");
+        request.setRequestInfo(RequestInfo.builder().apiId("Rainmaker").build());
+
+        rejection(() -> controller.forgetPassword(request));
+
+        ArgumentCaptor<NonLoggedInUserUpdatePasswordRequest> checked =
+                ArgumentCaptor.forClass(NonLoggedInUserUpdatePasswordRequest.class);
+        verify(otpExpiryService).isExpiredOtp(checked.capture(), eq(request.getRequestInfo()));
+        assertEquals("EMP001", checked.getValue().getUserName());
+        assertEquals("mh.mumbai", checked.getValue().getTenantId());
+        assertEquals(UserType.EMPLOYEE, checked.getValue().getType());
+        assertEquals("123456", checked.getValue().getOtpReference());
+    }
+
+    @Test
+    public void forgetPassword_whenTheExpiryCheckFails_stillThrowsInvalidOtp() {
+        // e.g. egov-otp's token table is not reachable from egov-user's database.
+        whenPasswordUpdateSentTo(FORGOT_URL).thenThrow(clientError(HttpStatus.BAD_REQUEST, WRONG_OTP_BODY));
+        whenOtpExpiryChecked().thenThrow(new BadSqlGrammarException("expired OTPs", "SELECT ...",
+                new SQLException("relation \"eg_token\" does not exist")));
+
+        CustomException error = rejection(() -> controller.forgetPassword(forgotRequest("Bmc@2026")));
+
+        assertEquals("INVALID_OTP", error.getCode());
+    }
+
+    @Test
+    public void forgetPassword_withSuccessOrRejectionOtherThanTheOtp_doesNotCheckOtpExpiry() {
+        whenPasswordUpdateSentTo(FORGOT_URL).thenReturn(ResponseEntity.ok(UPSTREAM_OK))
+                .thenThrow(clientError(HttpStatus.BAD_REQUEST, USER_NOT_FOUND_BODY));
+
+        controller.forgetPassword(forgotRequest("Bmc@2026"));
+        CustomException error = rejection(() -> controller.forgetPassword(forgotRequest("Bmc@2026")));
+
+        assertEquals("INVALID_USERNAME", error.getCode());
+        verifyZeroInteractions(otpExpiryService);
+    }
+
+    @Test
+    public void forgetPassword_withFieldsEncryptedWithThisInstancesKey_forwardsThePlaintext() throws Exception {
+        AuthCryptoService crypto = new AuthCryptoService("");
+        whenPasswordUpdateSentTo(FORGOT_URL).thenReturn(ResponseEntity.ok(UPSTREAM_OK));
+        ForgotPasswordRequest request = forgotRequest(encryptLikeBrowser(crypto.getPublicKeyBase64(), "Bmc@2026"));
+        request.setConfirmPassword(encryptLikeBrowser(crypto.getPublicKeyBase64(), "Bmc@2026"));
+        request.setOtpReference(encryptLikeBrowser(crypto.getPublicKeyBase64(), "123456"));
+
+        controllerWith(crypto).forgetPassword(request);
+
+        ForgotPasswordRequest forwarded = (ForgotPasswordRequest) forwardedPasswordUpdate(FORGOT_URL);
+        assertEquals("123456", forwarded.getOtpReference());
+        assertEquals("Bmc@2026", forwarded.getNewPassword());
+        assertEquals("Bmc@2026", forwarded.getConfirmPassword());
+    }
+
+    @Test
+    public void forgetPassword_withFieldsEncryptedWithAnotherKey_isRejectedAsOutdatedPage_notAsPasswordMismatch()
+            throws Exception {
+        // The page still holds the public key of an instance that has since restarted with a new key (or of another
+        // replica). The same password then arrives as two different ciphertexts and must not be reported as
+        // "passwords do not match"; the OTP must not be used up either.
+        String stalePublicKey = new AuthCryptoService("").getPublicKeyBase64();
+        ForgotPasswordRequest request = forgotRequest(encryptLikeBrowser(stalePublicKey, "Bmc@2026"));
+        request.setConfirmPassword(encryptLikeBrowser(stalePublicKey, "Bmc@2026"));
+        request.setOtpReference(encryptLikeBrowser(stalePublicKey, "123456"));
+        OAuthController thisInstance = controllerWith(new AuthCryptoService(""));
+
+        CustomException error = rejection(() -> thisInstance.forgetPassword(request));
+
+        assertEquals("ENCRYPTION_KEY_MISMATCH", error.getCode());
+        verifyZeroInteractions(restTemplate);
     }
 
     @Test
@@ -458,6 +571,21 @@ public class OAuthControllerTest {
         CustomException error = rejection(() -> controller.updatePassword(updateRequest("Bmc@2026")));
 
         assertEquals("INCORRECT_CURRENT_PASSWORD", error.getCode());
+    }
+
+    @Test
+    public void updatePassword_withFieldsEncryptedWithAnotherKey_isRejectedAsOutdatedPage_notAsPasswordMismatch()
+            throws Exception {
+        String stalePublicKey = new AuthCryptoService("").getPublicKeyBase64();
+        ChangePasswordRequest request = updateRequest(encryptLikeBrowser(stalePublicKey, "Bmc@2026"));
+        request.setConfirmPassword(encryptLikeBrowser(stalePublicKey, "Bmc@2026"));
+        request.setExistingPassword(encryptLikeBrowser(stalePublicKey, "Old@2025"));
+        OAuthController thisInstance = controllerWith(new AuthCryptoService(""));
+
+        CustomException error = rejection(() -> thisInstance.updatePassword(request));
+
+        assertEquals("ENCRYPTION_KEY_MISMATCH", error.getCode());
+        verifyZeroInteractions(restTemplate);
     }
 
     @Test
@@ -528,6 +656,11 @@ public class OAuthControllerTest {
         return userTypes;
     }
 
+    private org.mockito.stubbing.OngoingStubbing<Boolean> whenOtpExpiryChecked() {
+        return when(otpExpiryService.isExpiredOtp(any(NonLoggedInUserUpdatePasswordRequest.class),
+                any(RequestInfo.class)));
+    }
+
     private org.mockito.stubbing.OngoingStubbing<ResponseEntity<String>> whenPasswordUpdateSentTo(String url) {
         return when(restTemplate.exchange(eq(url), eq(HttpMethod.POST), any(HttpEntity.class), eq(String.class)));
     }
@@ -562,6 +695,17 @@ public class OAuthControllerTest {
         }
         fail("expected a CustomException");
         return null;
+    }
+
+    /** RSA-OAEP with SHA-256 for both the hash and MGF1, as the browser's WebCrypto does. */
+    private static String encryptLikeBrowser(String publicKeyBase64, String plaintext)
+            throws GeneralSecurityException {
+        PublicKey publicKey = KeyFactory.getInstance("RSA")
+                .generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKeyBase64)));
+        Cipher cipher = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding");
+        cipher.init(Cipher.ENCRYPT_MODE, publicKey, new OAEPParameterSpec(
+                "SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT));
+        return Base64.getEncoder().encodeToString(cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8)));
     }
 
     private static HttpClientErrorException clientError(HttpStatus status, String body) {

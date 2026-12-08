@@ -14,6 +14,7 @@ import org.egov.tracer.model.CustomException;
 import org.egov.tracer.model.Error;
 import org.egov.tracer.model.ErrorRes;
 import org.egov.user.domain.model.enums.UserType;
+import org.egov.user.domain.service.OtpExpiryService;
 import org.egov.user.security.AuthCryptoService;
 import org.egov.user.security.CaptchaService;
 import org.egov.user.security.SessionRegistryService;
@@ -95,6 +96,7 @@ public class OAuthController {
     private final PasswordUpdateValidator passwordUpdateValidator;
     private final PasswordUpdateErrorTranslator passwordUpdateErrorTranslator;
     private final TokenStore tokenStore;
+    private final OtpExpiryService otpExpiryService;
 
     @Value("${egov.user.host}")
     private String userHost;
@@ -114,13 +116,15 @@ public class OAuthController {
     public OAuthController(AuthCryptoService authCryptoService, CaptchaService captchaService,
                            SessionRegistryService sessionRegistryService,
                            PasswordUpdateValidator passwordUpdateValidator,
-                           PasswordUpdateErrorTranslator passwordUpdateErrorTranslator, TokenStore tokenStore) {
+                           PasswordUpdateErrorTranslator passwordUpdateErrorTranslator, TokenStore tokenStore,
+                           OtpExpiryService otpExpiryService) {
         this.authCryptoService = authCryptoService;
         this.captchaService = captchaService;
         this.sessionRegistryService = sessionRegistryService;
         this.passwordUpdateValidator = passwordUpdateValidator;
         this.passwordUpdateErrorTranslator = passwordUpdateErrorTranslator;
         this.tokenStore = tokenStore;
+        this.otpExpiryService = otpExpiryService;
     }
 
     private static RestTemplate buildRestTemplate() {
@@ -334,13 +338,35 @@ public class OAuthController {
      */
     @PostMapping("/forget/_password")
     public ResponseEntity<?> forgetPassword(@RequestBody ForgotPasswordRequest request) {
-        request.setNewPassword(authCryptoService.maybeDecrypt(request.getNewPassword()));
-        request.setConfirmPassword(authCryptoService.maybeDecrypt(request.getConfirmPassword()));
-        request.setOtpReference(authCryptoService.maybeDecrypt(request.getOtpReference()));
+        request.setNewPassword(decryptPasswordField(request.getNewPassword()));
+        request.setConfirmPassword(decryptPasswordField(request.getConfirmPassword()));
+        request.setOtpReference(decryptPasswordField(request.getOtpReference()));
         // Validated before the update, which uses up the OTP before it checks the password.
         passwordUpdateValidator.validate(request);
         return forwardPasswordUpdate(FORGOT_PASSWORD_PATH, request,
-                passwordUpdateErrorTranslator::translateForgotPassword, PasswordUpdateError.PASSWORD_RESET_FAILED);
+                body -> passwordUpdateErrorTranslator.translateForgotPassword(body)
+                        .map(rejection -> tellExpiredOtpApart(rejection, request)),
+                PasswordUpdateError.PASSWORD_RESET_FAILED);
+    }
+
+    /**
+     * egov-otp rejects an expired OTP exactly like a wrong one, so an {@code INVALID_OTP} whose OTP turns out to be one
+     * of the user's expired OTPs is answered as {@code OTP_EXPIRED}. Only a rejected OTP is looked at, so a successful
+     * reset costs nothing extra. Best-effort: if the check fails, the rejection is returned as it was.
+     */
+    private CustomException tellExpiredOtpApart(CustomException rejection, ForgotPasswordRequest request) {
+        if (!PasswordUpdateError.INVALID_OTP.name().equals(rejection.getCode())) {
+            return rejection;
+        }
+        try {
+            return otpExpiryService.isExpiredOtp(request.toDomain(), request.getRequestInfo())
+                    ? PasswordUpdateError.OTP_EXPIRED.toException()
+                    : rejection;
+        } catch (RuntimeException e) {
+            log.warn("Could not check whether the rejected OTP had expired, answering INVALID_OTP (the check reads "
+                    + "egov-otp's eg_token table from egov-user's database): {}", e.getClass().getSimpleName());
+            return rejection;
+        }
     }
 
     /**
@@ -350,12 +376,30 @@ public class OAuthController {
      */
     @PostMapping("/update/_password")
     public ResponseEntity<?> updatePassword(@RequestBody ChangePasswordRequest request) {
-        request.setExistingPassword(authCryptoService.maybeDecrypt(request.getExistingPassword()));
-        request.setNewPassword(authCryptoService.maybeDecrypt(request.getNewPassword()));
-        request.setConfirmPassword(authCryptoService.maybeDecrypt(request.getConfirmPassword()));
+        request.setExistingPassword(decryptPasswordField(request.getExistingPassword()));
+        request.setNewPassword(decryptPasswordField(request.getNewPassword()));
+        request.setConfirmPassword(decryptPasswordField(request.getConfirmPassword()));
         passwordUpdateValidator.validate(request);
         return forwardPasswordUpdate(UPDATE_PASSWORD_PATH, request,
                 passwordUpdateErrorTranslator::translateUpdatePassword, PasswordUpdateError.PASSWORD_UPDATE_FAILED);
+    }
+
+    /**
+     * Decrypts a field of a password request, plaintext passing through as before. Ciphertext that this instance
+     * cannot decrypt was encrypted with a public key it does not hold (the page fetched it before this service
+     * restarted with a new key, or from another replica). Passed on as if it were plaintext it would only produce a
+     * misleading error: the same password encrypts to a different value every time, so it would be reported as
+     * "passwords do not match", or the OTP as wrong. The user is asked to reload the page instead, before anything
+     * is validated, so the OTP stays usable.
+     */
+    private String decryptPasswordField(String value) {
+        String decrypted = authCryptoService.maybeDecrypt(value);
+        if (authCryptoService.looksLikeCiphertext(decrypted)) {
+            log.warn("Password request encrypted with an unknown public key: the page is older than this instance's "
+                    + "key (set AUTH_RSA_PRIVATE_KEY so that every instance and restart shares one key)");
+            throw PasswordUpdateError.ENCRYPTION_KEY_MISMATCH.toException();
+        }
+        return decrypted;
     }
 
     /**

@@ -1,7 +1,9 @@
 package org.egov.user.security;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -46,6 +48,31 @@ public class AuthCryptoServiceTest {
         String otherReplicasCiphertext = encryptLikeBrowser(new AuthCryptoService("").getPublicKeyBase64(), "x");
 
         assertEquals(otherReplicasCiphertext, service.maybeDecrypt(otherReplicasCiphertext));
+    }
+
+    @Test
+    public void looksLikeCiphertext_withCiphertextForThisOrAnotherKeyOfTheSameSize_isTrue() throws Exception {
+        AuthCryptoService service = new AuthCryptoService("");
+        String otherReplicasCiphertext = encryptLikeBrowser(new AuthCryptoService("").getPublicKeyBase64(), "x");
+
+        assertTrue(service.looksLikeCiphertext(encryptLikeBrowser(service.getPublicKeyBase64(), "x")));
+        assertTrue(service.looksLikeCiphertext(otherReplicasCiphertext));
+        // What maybeDecrypt hands back for ciphertext it cannot decrypt.
+        assertTrue(service.looksLikeCiphertext(service.maybeDecrypt(otherReplicasCiphertext)));
+    }
+
+    @Test
+    public void looksLikeCiphertext_withPlaintextOrDecryptedValue_isFalse() throws Exception {
+        AuthCryptoService service = new AuthCryptoService("");
+
+        assertFalse(service.looksLikeCiphertext(
+                service.maybeDecrypt(encryptLikeBrowser(service.getPublicKeyBase64(), "Emp@2026"))));
+        assertFalse(service.looksLikeCiphertext("Emp@2026"));
+        assertFalse(service.looksLikeCiphertext("123456"));
+        assertFalse(service.looksLikeCiphertext("not base64 at all!"));
+        assertFalse(service.looksLikeCiphertext(Base64.getEncoder().encodeToString(new byte[255])));
+        assertFalse(service.looksLikeCiphertext(""));
+        assertFalse(service.looksLikeCiphertext(null));
     }
 
     @Test

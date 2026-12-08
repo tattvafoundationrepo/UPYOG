@@ -113,13 +113,20 @@ session (one active session per user).
 o) `POST /forget/_password`
 
 Forgot password for a user who is not logged in, authorised by OTP. Checks the password policy before the OTP is
-used, then calls `/password/nologin/_update`. Errors carry user-facing codes such as `INVALID_OTP`,
-`INVALID_PASSWORD`, `INVALID_USERNAME`.
+used, then calls `/password/nologin/_update`. Errors carry user-facing codes such as `INVALID_OTP` (wrong OTP),
+`OTP_EXPIRED` (the OTP was right but has expired), `INVALID_PASSWORD`, `INVALID_USERNAME`. egov-otp rejects an expired
+OTP exactly like a wrong one, so a rejected OTP is compared with the user's 3 latest expired, unused OTPs, read from
+egov-otp's `eg_token` table. This read-only check needs egov-user and egov-otp on the same database; if it fails, the
+answer stays `INVALID_OTP`.
 
 p) `POST /update/_password`
 
 Password change for the logged-in user. Checks the password policy, then calls `/password/_update`. Errors carry
 user-facing codes such as `INCORRECT_CURRENT_PASSWORD`, `INVALID_PASSWORD`.
+
+Both password endpoints answer `ENCRYPTION_KEY_MISMATCH` (before anything is validated, so the OTP stays usable) when
+a field is encrypted with a public key this instance does not hold: the page fetched it before a restart with a new
+ephemeral key, or from another replica. Setting `AUTH_RSA_PRIVATE_KEY` avoids this.
 
 All of these except `/update/_password` are called before login, so the gateway must have them in its open-endpoints
 whitelist. With more than one replica, set `AUTH_RSA_PRIVATE_KEY` and `AUTH_CAPTCHA_HMAC_SECRET` from a secret

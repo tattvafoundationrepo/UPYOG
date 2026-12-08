@@ -1,6 +1,7 @@
 package org.egov.user.web.contract;
 
 import org.egov.common.contract.request.RequestInfo;
+import org.egov.user.domain.model.NonLoggedInUserUpdatePasswordRequest;
 import org.egov.user.domain.model.enums.UserType;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -39,4 +40,10 @@ public class ForgotPasswordRequest {
     private String tenantId;
 
     private UserType type;
+
+    /** The same domain request {@code /password/nologin/_update} builds from this body. */
+    public NonLoggedInUserUpdatePasswordRequest toDomain() {
+        return NonLoggedInUserUpdatePasswordRequest.builder().otpReference(otpReference).userName(userName)
+                .newPassword(newPassword).type(type).tenantId(tenantId).build();
+    }
 }
