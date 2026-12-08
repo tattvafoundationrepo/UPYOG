@@ -156,6 +156,10 @@ public class EmployeeValidator {
 				StringUtils.isEmpty(criteria.getTenantId())) {
 			errorMap.put(ErrorConstants.HRMS_INVALID_SEARCH_USER_CODE, ErrorConstants.HRMS_INVALID_SEARCH_USER_MSG);
 		}
+		if(criteria.partialMatchRequested() && StringUtils.isEmpty(criteria.getTenantId())) {
+			errorMap.put(ErrorConstants.HRMS_INVALID_SEARCH_PARTIAL_CODE,
+					ErrorConstants.HRMS_INVALID_SEARCH_PARTIAL_MSG);
+		}
 		if(!CollectionUtils.isEmpty(errorMap.keySet()))
 			throw new CustomException(errorMap);
 	}

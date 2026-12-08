@@ -168,6 +168,12 @@ public class ErrorConstants {
 	public static final String HRMS_INVALID_SEARCH_USER_CODE = "ERR_HRMS_INVALID_SEARCH_USER";
 	public static final String HRMS_INVALID_SEARCH_USER_MSG = "For search based on phone number and name, passing of tenant id is mandatory.";
 
+	public static final String HRMS_INVALID_SEARCH_PARTIAL_CODE = "ERR_HRMS_INVALID_SEARCH_PARTIAL";
+	public static final String HRMS_INVALID_SEARCH_PARTIAL_MSG = "For partial match search, passing of tenant id is mandatory.";
+
+	public static final String HRMS_PARTIAL_SEARCH_TOO_BROAD_CODE = "ERR_HRMS_PARTIAL_SEARCH_TOO_BROAD";
+	public static final String HRMS_PARTIAL_SEARCH_TOO_BROAD_MSG = "Too many employees to search by part of the name or phone number. Narrow the search with more filters.";
+
 	public static final String HRMS_UPDATE_EMPLOYEE_CODE_CHANGE_CODE = "ERR_HRMS_UPDATE_EMPLOYEE_CODE_CHANGE";
 	public static final String HRMS_UPDATE_EMPLOYEE_CODE_CHANGE_MSG = "Employee code can not be changed in an update request.";
 	public static final String HRMS_UPDATE_EMPLOYEE_NOT_EXIST_CODE = "ERR_HRMS_UPDATE_EMPLOYEE_NOT_EXIST_CODE";

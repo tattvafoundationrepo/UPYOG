@@ -9,12 +9,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
 public class EmployeeQueryBuilder {
+
+	/** Same characters as [[:space:]-] in EmployeeQueries.HRMS_NORMALISED_CODE. */
+	private static final Pattern CODE_SEPARATORS = Pattern.compile("[\\s-]");
 	
 	@Value("${egov.hrms.default.pagination.limit}")
 	private Integer defaultLimit;
@@ -32,6 +39,19 @@ public class EmployeeQueryBuilder {
 		StringBuilder builder = new StringBuilder(EmployeeQueries.HRMS_GET_EMPLOYEES);
 		addWhereClause(criteria, builder, preparedStmtList);
 		return paginationClause(criteria, builder);
+	}
+
+	/**
+	 * Returns query for the uuids of employees matching the employee table filters of the criteria (no joins, no
+	 * paging), at most maxRows of them.
+	 */
+	public String getEmployeeUuidSearchQuery(EmployeeSearchCriteria criteria, int maxRows,
+			List<Object> preparedStmtList) {
+		StringBuilder builder = new StringBuilder(EmployeeQueries.HRMS_GET_EMPLOYEE_UUIDS);
+		addWhereClause(criteria, builder, preparedStmtList);
+		builder.append(" LIMIT ?");
+		preparedStmtList.add(maxRows);
+		return builder.toString();
 	}
 
 	public String getEmployeeCountQuery(String tenantId, List <Object> preparedStmtList ) {
@@ -66,7 +86,10 @@ public class EmployeeQueryBuilder {
 			else
 			builder.append(" employee.tenantid NOTNULL");
 		
-		if(!CollectionUtils.isEmpty(criteria.getCodes())){
+		if(!CollectionUtils.isEmpty(criteria.getCodes()) && criteria.partialMatchRequested()){
+			addPartialCodeClause(criteria.getCodes(), builder, preparedStmtList);
+		}
+		else if(!CollectionUtils.isEmpty(criteria.getCodes())){
 			List<String> codes = criteria.getCodes().stream().map(String::toLowerCase).collect(Collectors.toList());
 			builder.append(" and lower(employee.code) IN (").append(createQuery(codes)).append(")");
 			addToPreparedStatement(preparedStmtList, codes);
@@ -93,6 +116,31 @@ public class EmployeeQueryBuilder {
 		}
 	}
 	
+	/**
+	 * Matches employees whose code contains any of the given parts, ignoring case, whitespace and dashes on both
+	 * sides. Parts that are empty once normalised are skipped; with none left no code filter is added.
+	 */
+	private void addPartialCodeClause(List<String> codes, StringBuilder builder, List<Object> preparedStmtList) {
+		List<String> parts = codes.stream()
+				.filter(Objects::nonNull)
+				.map(code -> CODE_SEPARATORS.matcher(code.toLowerCase(Locale.ROOT)).replaceAll(""))
+				.filter(part -> !part.isEmpty())
+				.distinct()
+				.collect(Collectors.toList());
+		if(parts.isEmpty())
+			return;
+		String partClause = EmployeeQueries.HRMS_NORMALISED_CODE + " LIKE ? ESCAPE '"
+				+ EmployeeQueries.HRMS_LIKE_ESCAPE + "'";
+		builder.append(" and (").append(String.join(" OR ", Collections.nCopies(parts.size(), partClause))).append(")");
+		parts.forEach(part -> preparedStmtList.add("%" + escapeLike(part) + "%"));
+	}
+
+	/** Makes %, _ and the escape character match literally inside a LIKE pattern. */
+	private static String escapeLike(String value) {
+		String escape = EmployeeQueries.HRMS_LIKE_ESCAPE;
+		return value.replace(escape, escape + escape).replace("%", escape + "%").replace("_", escape + "_");
+	}
+
 	public String paginationClause(EmployeeSearchCriteria criteria, StringBuilder builder) {
 		String pagination = EmployeeQueries.HRMS_PAGINATION_WRAPPER;
 		pagination = pagination.replace("{}", builder.toString());

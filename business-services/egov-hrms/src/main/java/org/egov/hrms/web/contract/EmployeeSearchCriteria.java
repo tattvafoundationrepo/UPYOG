@@ -58,6 +58,17 @@ public class EmployeeSearchCriteria {
 
 	private Boolean includeUnassigned = false;
 	
+	/**
+	 * When true, codes, names and phone match by part instead of exactly: codes ignoring case, spaces and dashes,
+	 * names by all their words in any order ignoring case, phone by its digits. Not set means exact match.
+	 */
+	public Boolean partialMatch;
+
+	/** Not a getter on purpose, so it is not bound or serialised as a property. */
+	public boolean partialMatchRequested() {
+		return Boolean.TRUE.equals(partialMatch);
+	}
+	
 	
 	public boolean isCriteriaEmpty(EmployeeSearchCriteria criteria) {
 		if(CollectionUtils.isEmpty(criteria.getCodes()) && CollectionUtils.isEmpty(criteria.getNames()) 

@@ -103,6 +103,9 @@ public class EmployeeService {
 	@Autowired
 	private ObjectMapper objectMapper;
 
+	@Autowired
+	private EmployeePartialMatchService partialMatchService;
+
 	/**
 	 * Service method for create employee. Does following:
 	 * 1. Sets ids to all the objects using idgen service.
@@ -142,17 +145,23 @@ public class EmployeeService {
 		else
 			criteria.setIsActive(false);*/
         Map<String, User> mapOfUsers = new HashMap<String, User>();
-		if(!StringUtils.isEmpty(criteria.getPhone())
+		boolean partialMatch = criteria.partialMatchRequested();
+		if(partialMatch)
+			partialMatchService.normaliseFilters(criteria);
+		// With partialMatch, phone and codes are matched by HRMS, not by egov-user's exact phone / user name search.
+		String exactPhone = partialMatch ? null : criteria.getPhone();
+		List<String> exactCodes = partialMatch ? null : criteria.getCodes();
+		if(!StringUtils.isEmpty(exactPhone)
 				|| !CollectionUtils.isEmpty(criteria.getRoles())
-				|| !CollectionUtils.isEmpty(criteria.getCodes())) {
+				|| !CollectionUtils.isEmpty(exactCodes)) {
             Map<String, Object> userSearchCriteria = new HashMap<>();
             userSearchCriteria.put(HRMSConstants.HRMS_USER_SEARCH_CRITERA_TENANTID,criteria.getTenantId());
-            if(!StringUtils.isEmpty(criteria.getPhone()))
-                userSearchCriteria.put(HRMSConstants.HRMS_USER_SEARCH_CRITERA_MOBILENO,criteria.getPhone());
+            if(!StringUtils.isEmpty(exactPhone))
+                userSearchCriteria.put(HRMSConstants.HRMS_USER_SEARCH_CRITERA_MOBILENO,exactPhone);
             if( !CollectionUtils.isEmpty(criteria.getRoles()) )
                 userSearchCriteria.put(HRMSConstants.HRMS_USER_SEARCH_CRITERA_ROLECODES,criteria.getRoles());
-			if (!CollectionUtils.isEmpty(criteria.getCodes())) {
-				userSearchCriteria.put(HRMSConstants.HRMS_USER_SEARCH_CRITERA_USERNAME, criteria.getCodes().get(0));
+			if (!CollectionUtils.isEmpty(exactCodes)) {
+				userSearchCriteria.put(HRMSConstants.HRMS_USER_SEARCH_CRITERA_USERNAME, exactCodes.get(0));
 			}
             UserResponse userResponse = userService.getUser(requestInfo, userSearchCriteria);
 			userChecked =true;
@@ -168,7 +177,19 @@ public class EmployeeService {
 		}
 		//checks if above criteria met and result is not  null will check for name search if list of names are given as user search on name is not bulk api
 
-		if(!((!CollectionUtils.isEmpty(criteria.getRoles()) || !StringUtils.isEmpty(criteria.getPhone())) && CollectionUtils.isEmpty(criteria.getUuids()))){
+		if(partialMatch) {
+			boolean roleSearchFoundNone = !CollectionUtils.isEmpty(criteria.getRoles())
+					&& CollectionUtils.isEmpty(criteria.getUuids());
+			if(!roleSearchFoundNone
+					&& (!CollectionUtils.isEmpty(criteria.getNames()) || !StringUtils.isEmpty(criteria.getPhone()))) {
+				// Matches are looked up among employees passing the other employee filters, uuids included.
+				Map<String, User> matchingUsers =
+						partialMatchService.findUsersMatchingNameOrPhone(criteria, requestInfo);
+				mapOfUsers.putAll(matchingUsers);
+				criteria.setUuids(new ArrayList<>(matchingUsers.keySet()));
+			}
+		}
+		else if(!((!CollectionUtils.isEmpty(criteria.getRoles()) || !StringUtils.isEmpty(criteria.getPhone())) && CollectionUtils.isEmpty(criteria.getUuids()))){
 			if(!CollectionUtils.isEmpty(criteria.getNames())) {
 				List<String> userUUIDs = new ArrayList<>();
 				for(String name: criteria.getNames()) {

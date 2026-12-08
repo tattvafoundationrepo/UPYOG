@@ -1,6 +1,10 @@
 # Changelog
 All notable changes to this module will be documented in this file.
 
+## Unreleased
+- Added optional `partialMatch=true` to `/employees/_search`: codes, names and phone then match by part (codes
+  ignoring case, spaces and dashes; names by all words in any order; phone by digits). Without it search is unchanged.
+
 ## 1.2.5 - 2023-02-02
 
 - Transition from 1.2.5-beta version to 1.2.5 version

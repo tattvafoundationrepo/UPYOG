@@ -72,6 +72,20 @@ public class EmployeeRepository {
 		return employees;
 	}
 
+	/**
+	 * Fetches the uuids of employees matching the employee table filters of the criteria, at most maxRows of them.
+	 * A database error is not swallowed: an empty result must mean "no employees", not "query failed".
+	 *
+	 * @param criteria
+	 * @param maxRows
+	 * @return
+	 */
+	public List<String> fetchEmployeeUuids(EmployeeSearchCriteria criteria, int maxRows) {
+		List<Object> preparedStmtList = new ArrayList<>();
+		String query = queryBuilder.getEmployeeUuidSearchQuery(criteria, maxRows, preparedStmtList);
+		return jdbcTemplate.queryForList(query, preparedStmtList.toArray(), String.class);
+	}
+
 	private List<String> fetchUnassignedEmployees(EmployeeSearchCriteria criteria, RequestInfo requestInfo) {
 		List<String> employeesIds = new ArrayList<>();
 		List <Object> preparedStmtList = new ArrayList<>();

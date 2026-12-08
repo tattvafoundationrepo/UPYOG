@@ -120,6 +120,15 @@
           description: True will return active employees, False otherwise
           required: true
           type: boolean
+        - name: partialMatch
+          in: query
+          description: >
+            True makes codes, names and phone match by part instead of exactly (tenantId is then required).
+            codes match any employee code containing one of them, ignoring case, spaces and dashes; names match
+            when every word of one of them occurs in the employee name, in any order, ignoring case; phone
+            matches when its digits occur in the mobile number. Omitted or false keeps the exact match.
+          required: false
+          type: boolean
         - name: offset
           in: query
           description: Offset of the search result

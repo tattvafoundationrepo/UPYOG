@@ -53,5 +53,13 @@ public class EmployeeQueries {
 
 	public static final String HRMS_COUNT_EMP_QUERY = "SELECT active, count(*) FROM eg_hrms_employee WHERE tenantid ";
 
+	public static final String HRMS_GET_EMPLOYEE_UUIDS = "SELECT employee.uuid FROM eg_hrms_employee employee WHERE ";
+
+	/** Employee code without case, whitespace and dashes, for partial code search. */
+	public static final String HRMS_NORMALISED_CODE = "regexp_replace(lower(employee.code), '[[:space:]-]', '', 'g')";
+
+	/** LIKE escape character; '!' avoids depending on how the database reads backslashes in literals. */
+	public static final String HRMS_LIKE_ESCAPE = "!";
+
 	public static final String HRMS_GET_UNASSIGNED_EMPLOYEES = "SELECT employee.uuid from eg_hrms_employee employee LEFT JOIN eg_hrms_assignment assignment ON employee.uuid = assignment.employeeid where assignment.employeeid is null";
 }

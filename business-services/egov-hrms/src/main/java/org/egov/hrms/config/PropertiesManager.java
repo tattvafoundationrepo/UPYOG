@@ -134,4 +134,10 @@ public class PropertiesManager {
 
 	@Value("${egov.hrms.auto.generate.password}")
 	private boolean autoGeneratePassword;
+
+	@Value("${egov.hrms.partial.search.max.employees}")
+	private Integer partialSearchMaxEmployees;
+
+	@Value("${egov.hrms.partial.search.user.batch.size}")
+	private Integer partialSearchUserBatchSize;
 }
