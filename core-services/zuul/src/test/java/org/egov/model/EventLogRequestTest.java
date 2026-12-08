@@ -119,6 +119,46 @@ public class EventLogRequestTest {
         assertEquals("", EventLogRequest.fromRequestContext(context(request), criteria).getLoginUser());
     }
 
+    @Test
+    public void test_should_not_parse_form_parameters_for_unrelated_requests() {
+        MockHttpServletRequest request = new MockHttpServletRequest() {
+            @Override
+            public String getParameter(String name) {
+                throw new AssertionError("Unrelated request parameters must remain untouched");
+            }
+        };
+        request.setMethod("POST");
+        request.setRequestURI("/egov-user/_search");
+        assertEquals(false, EventLogRequest.isLoginAuditRequest(context(request)));
+        request.setRequestURI("/user-otp/v1/_send");
+        assertEquals(true, EventLogRequest.isLoginAuditRequest(context(request)));
+    }
+
+    @Test
+    public void test_should_exclude_token_payloads_even_when_general_capture_is_enabled() {
+        MockHttpServletRequest request = request();
+        request.setRequestURI("/user/oauth/token");
+        request.setContentType("application/x-www-form-urlencoded");
+        request.setParameter("grant_type", "password");
+        request.setParameter("username", "test-user");
+        request.setContent("password=private-password".getBytes());
+        request.setQueryString("password=private-password");
+        request.addHeader("Referer", "https://example.test/?token=private-token");
+        RequestContext requestContext = context(request);
+        requestContext.setResponseBody("{\"access_token\":\"private-token\"}");
+        RequestCaptureCriteria captureAll = RequestCaptureCriteria.builder().captureInputBody(true)
+            .captureOutputBody(true).captureOutputBodyOnlyForError(true).build();
+
+        EventLogRequest event = EventLogRequest.fromRequestContext(requestContext, captureAll);
+
+        assertEquals("test-user", event.getLoginUser());
+        assertNull(event.getRequestBody());
+        assertNull(event.getResponseBody());
+        assertNull(event.getQueryParams());
+        assertNull(event.getReferer());
+        assertEquals("{\"access_token\":\"private-token\"}", requestContext.getResponseBody());
+    }
+
     private MockHttpServletRequest request() {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.setMethod("POST");

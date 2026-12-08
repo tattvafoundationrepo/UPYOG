@@ -80,14 +80,27 @@ For endpoints which requires rate throttling, below mentioned property has to be
 
 ### Login audit and safe error responses
 
-`POST /user-otp/v1/_send` emits one `LOGIN_AUDIT` JSON line independently of
-`EVENTLOG_ENABLED` and the Kafka event URL whitelist. Kafka event publishing remains
-controlled by those existing settings; it does not need to be enabled for Grafana.
-The audit records OTP-send attempts, not completed authenticated sessions.
+`POST /user-otp/v1/_send`, `POST /user/authenticate`, and interactive
+`POST /user/oauth/token` exchanges emit
+`LOGIN_AUDIT` JSON independently of `EVENTLOG_ENABLED` and the Kafka event URL whitelist.
+Kafka publishing remains controlled by its existing settings and is not needed for Grafana.
+`eventType` distinguishes `OTP_REQUEST`, `LOGIN_COMPLETED`, and `LOGIN_FAILED`.
+Completed means the authentication endpoint returned HTTP 2xx for a `password` or
+`authorization_code` grant; password grants also cover OTP-based citizen login.
+Refresh-token and client-credentials grants do not count as new logins. This records
+token-exchange completion, not a browser's later redirect or application-page load.
 
-The audit contains only `timestamp`, `method`, `url`, `statusCode`, `loginUser`, and
-`clientIp`. Request/response bodies, query strings, referrers, and tokens are excluded.
-`loginUser` is a validated mobile number; private, loopback, link-local, multicast,
+All records contain `timestamp`, `method`, `url`, `statusCode`, `loginUser`, `clientIp`,
+and `eventType`. Token exchanges additionally include `grantType`, `userType`, and
+`tenantId`, using bounded identifier fields only. `loginUser` is the requested login
+identifier, or a validated mobile number for OTP sends. Authorization-code exchanges
+may not supply a username; it is left empty rather than inferred from token contents.
+Encrypted browser usernames are not decrypted for auditing and are omitted when they
+do not fit the bounded identifier format. Internal token calls made by egov-user
+directly to itself do not pass through Zuul and are not counted twice.
+Token response bodies and streams are not read or modified by auditing. Credential
+request/response bodies, query strings, and referrers are excluded even when general
+event-body capture is enabled. Private, loopback, link-local, multicast,
 and malformed IPs are omitted. The trusted ingress must overwrite client-supplied
 `X-Real-IP` and `X-Forwarded-For` headers before forwarding to Zuul, and direct access
 to Zuul must be restricted. These headers alone do not prove a client's identity.

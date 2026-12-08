@@ -79,7 +79,8 @@ public class PostEventLogFilterTest {
         List<String> records = auditRecords();
         assertEquals(1, records.size());
         JsonNode record = new ObjectMapper().readTree(records.get(0).substring("LOGIN_AUDIT ".length()));
-        assertEquals(6, record.size());
+        assertEquals(7, record.size());
+        assertEquals("OTP_REQUEST", record.path("eventType").asText());
         assertEquals("9876543210", record.path("loginUser").asText());
         assertEquals("27.60.40.75", record.path("clientIp").asText());
         assertEquals(201, record.path("statusCode").asInt());
@@ -138,6 +139,93 @@ public class PostEventLogFilterTest {
         filter.run();
 
         assertEquals(1, auditRecords().size());
+    }
+
+    @Test
+    public void test_should_record_completed_password_login_without_reading_token_response() throws Exception {
+        MockHttpServletRequest request = tokenRequest("password");
+        request.setParameter("username", "test-user");
+        request.setParameter("userType", "EMPLOYEE");
+        request.setParameter("tenantId", "test.city");
+        request.setParameter("password", "private-password");
+        RequestContext context = RequestContext.getCurrentContext();
+        context.setResponseStatusCode(200);
+        java.io.InputStream responseStream = new java.io.ByteArrayInputStream("private-token-response".getBytes());
+        context.setResponseDataStream(responseStream);
+        context.setResponseGZipped(true);
+
+        assertTrue(filter.shouldFilter());
+        filter.run();
+
+        JsonNode record = auditRecord();
+        assertEquals("LOGIN_COMPLETED", record.path("eventType").asText());
+        assertEquals("test-user", record.path("loginUser").asText());
+        assertEquals("EMPLOYEE", record.path("userType").asText());
+        assertEquals("test.city", record.path("tenantId").asText());
+        assertEquals("password", record.path("grantType").asText());
+        assertFalse(auditRecords().get(0).contains("private-"));
+        assertSame(responseStream, context.getResponseDataStream());
+        assertTrue(context.getResponseGZipped());
+        assertEquals("{\"access_token\":\"private-response-token\"}", context.getResponseBody());
+        verifyZeroInteractions(producer);
+    }
+
+    @Test
+    public void test_should_record_browser_authentication_without_encrypted_credentials() throws Exception {
+        MockHttpServletRequest request = tokenRequest("password");
+        request.setRequestURI("/user/authenticate");
+        request.setParameter("username", "enc:private-encrypted-username");
+        RequestContext.getCurrentContext().setResponseStatusCode(200);
+        assertTrue(filter.shouldFilter());
+        filter.run();
+        assertEquals("LOGIN_COMPLETED", auditRecord().path("eventType").asText());
+        assertEquals("/user/authenticate", auditRecord().path("url").asText());
+        assertEquals("", auditRecord().path("loginUser").asText());
+        assertFalse(auditRecords().get(0).contains("private-"));
+    }
+
+    @Test
+    public void test_should_record_failed_login_separately() throws Exception {
+        tokenRequest("password").setParameter("username", "test-user");
+        RequestContext.getCurrentContext().setResponseStatusCode(400);
+
+        assertTrue(filter.shouldFilter());
+        filter.run();
+
+        assertEquals("LOGIN_FAILED", auditRecord().path("eventType").asText());
+        assertEquals(400, auditRecord().path("statusCode").asInt());
+    }
+
+    @Test
+    public void test_should_not_count_refresh_or_client_grants_as_new_logins() {
+        tokenRequest("refresh_token");
+        assertFalse(filter.shouldFilter());
+        tokenRequest("client_credentials");
+        assertFalse(filter.shouldFilter());
+    }
+
+    @Test
+    public void test_should_record_authorization_code_exchange_without_inventing_a_user() throws Exception {
+        tokenRequest("authorization_code");
+        RequestContext.getCurrentContext().setResponseStatusCode(200);
+        filter.run();
+
+        assertEquals("LOGIN_COMPLETED", auditRecord().path("eventType").asText());
+        assertEquals("authorization_code", auditRecord().path("grantType").asText());
+        assertEquals("", auditRecord().path("loginUser").asText());
+    }
+
+    private MockHttpServletRequest tokenRequest(String grantType) {
+        MockHttpServletRequest request = (MockHttpServletRequest) RequestContext.getCurrentContext().getRequest();
+        request.setRequestURI("/user/oauth/token");
+        request.setContentType("application/x-www-form-urlencoded");
+        request.setParameter("grant_type", grantType);
+        return request;
+    }
+
+    private JsonNode auditRecord() throws Exception {
+        assertEquals(1, auditRecords().size());
+        return new ObjectMapper().readTree(auditRecords().get(0).substring("LOGIN_AUDIT ".length()));
     }
 
     private List<String> auditRecords() {

@@ -30,6 +30,8 @@ import static org.egov.constants.RequestContextConstants.*;
 public class EventLogRequest {
     private static final ObjectMapper objectMapper = new ObjectMapper();
     private static final String USER_OTP_SEND_URI = "/user-otp/v1/_send";
+    private static final String USER_TOKEN_URI = "/user/oauth/token";
+    private static final String USER_AUTHENTICATE_URI = "/user/authenticate";
 
     Object requestBody;
 
@@ -42,6 +44,7 @@ public class EventLogRequest {
     String queryParams;
     String clientIp;
     String loginUser;
+    String grantType;
     Integer uid;
     String username;
 
@@ -67,8 +70,9 @@ public class EventLogRequest {
     }
 
     public static EventLogRequest fromRequestContext(RequestContext ctx, RequestCaptureCriteria criteria) {
+        boolean sensitiveRequest = isOtpRequest(ctx) || isAuthenticationRequest(ctx);
         Object body = null;
-        if (criteria.isCaptureInputBody()) {
+        if (criteria.isCaptureInputBody() && !sensitiveRequest) {
             body = ctx.get(CURRENT_REQUEST_SANITIZED_BODY_STR);
 
             if (body == null) {
@@ -89,8 +93,8 @@ public class EventLogRequest {
         Object responseBody = null;
         boolean isErrorStatusCode = !(ctx.getResponseStatusCode() >= 200 && ctx.getResponseStatusCode() < 300);
         if (
-            criteria.isCaptureOutputBody() ||
-                (criteria.isCaptureOutputBodyOnlyForError() && isErrorStatusCode)
+            !sensitiveRequest && (criteria.isCaptureOutputBody() ||
+                (criteria.isCaptureOutputBodyOnlyForError() && isErrorStatusCode))
         ) {
             try {
                 responseBody = Utils.getResponseBody(ctx);
@@ -122,6 +126,13 @@ public class EventLogRequest {
         }
 
         String loginUser = getLoginUser(ctx, body);
+        String grantType = "";
+        String tenantId = (String) ctx.get(CURRENT_REQUEST_TENANTID);
+        if (isAuthenticationRequest(ctx)) {
+            grantType = auditParameter(ctx, "grant_type");
+            userType = auditParameter(ctx, "userType");
+            tenantId = auditParameter(ctx, "tenantId");
+        }
         if (isLoginAuditRequest(ctx)) {
             body = null;
         }
@@ -133,27 +144,31 @@ public class EventLogRequest {
         EventLogRequest req = EventLogRequest.builder()
             .requestBody(body)
             .method(method)
-            .referer(referer)
+            .referer(sensitiveRequest ? null : referer)
             .username(userName)
             .uid(userId)
             .userType(userType)
             .responseBody(responseBody)
-            .queryParams(ctx.getRequest().getQueryString())
+            .queryParams(sensitiveRequest ? null : ctx.getRequest().getQueryString())
             .clientIp(getClientIp(ctx.getRequest()))
             .loginUser(loginUser)
+            .grantType(grantType)
             .correlationId((String) ctx.get(CORRELATION_ID_KEY))
             .statusCode(ctx.getResponseStatusCode())
             .timestamp(formatter.format(date))
             .requestDuration(endTime - startTime)
             .userId(uuid)
             .userTenantId(userTenantId)
-            .tenantId((String) ctx.get(CURRENT_REQUEST_TENANTID))
+            .tenantId(tenantId)
             .url(ctx.getRequest().getRequestURI()).build();
 
         return req;
     }
 
     private static String getLoginUser(RequestContext ctx, Object capturedBody) {
+        if (isAuthenticationRequest(ctx)) {
+            return auditParameter(ctx, "username");
+        }
         if (!isLoginAuditRequest(ctx)) {
             return "";
         }
@@ -184,8 +199,30 @@ public class EventLogRequest {
     }
 
     public static boolean isLoginAuditRequest(RequestContext ctx) {
+        if (isOtpRequest(ctx)) {
+            return true;
+        }
+        if (!isAuthenticationRequest(ctx)) {
+            return false;
+        }
+        String grantType = ctx.getRequest().getParameter("grant_type");
+        return "password".equals(grantType) || "authorization_code".equals(grantType);
+    }
+
+    private static boolean isOtpRequest(RequestContext ctx) {
         return "POST".equalsIgnoreCase(ctx.getRequest().getMethod())
             && USER_OTP_SEND_URI.equals(ctx.getRequest().getRequestURI());
+    }
+
+    private static boolean isAuthenticationRequest(RequestContext ctx) {
+        return "POST".equalsIgnoreCase(ctx.getRequest().getMethod())
+            && (USER_TOKEN_URI.equals(ctx.getRequest().getRequestURI())
+                || USER_AUTHENTICATE_URI.equals(ctx.getRequest().getRequestURI()));
+    }
+
+    private static String auditParameter(RequestContext ctx, String name) {
+        String value = ctx.getRequest().getParameter(name);
+        return value != null && value.matches("[\\p{L}\\p{N}._@+\\-]{1,128}") ? value : "";
     }
 
     private static String getClientIp(HttpServletRequest request) {

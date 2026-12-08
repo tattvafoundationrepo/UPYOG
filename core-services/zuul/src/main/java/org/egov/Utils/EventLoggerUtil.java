@@ -61,6 +61,15 @@ public class EventLoggerUtil {
             audit.put("statusCode", request.getStatusCode());
             audit.put("loginUser", request.getLoginUser());
             audit.put("clientIp", request.getClientIp());
+            if (request.getGrantType().isEmpty()) {
+                audit.put("eventType", "OTP_REQUEST");
+            } else {
+                boolean completed = request.getStatusCode() >= 200 && request.getStatusCode() < 300;
+                audit.put("eventType", completed ? "LOGIN_COMPLETED" : "LOGIN_FAILED");
+                audit.put("grantType", request.getGrantType());
+                audit.put("userType", request.getUserType());
+                audit.put("tenantId", request.getTenantId());
+            }
             log.info("LOGIN_AUDIT {}", new ObjectMapper().writeValueAsString(audit));
         } catch (Exception exception) {
             log.warn("Unable to write login audit record");
