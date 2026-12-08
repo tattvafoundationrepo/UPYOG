@@ -46,13 +46,36 @@ public class EventLogRequestTest {
     }
 
     @Test
-    public void test_should_fallback_to_remote_addr_when_proxy_headers_missing() {
+    public void test_should_not_expose_private_remote_addr_when_proxy_headers_missing() {
         MockHttpServletRequest request = request();
         request.setRemoteAddr("10.0.0.10");
 
         EventLogRequest eventLogRequest = EventLogRequest.fromRequestContext(context(request), criteria);
 
-        assertEquals("10.0.0.10", eventLogRequest.getClientIp());
+        assertEquals("", eventLogRequest.getClientIp());
+    }
+
+    @Test
+    public void test_should_fallback_to_public_remote_addr_when_proxy_headers_missing() {
+        MockHttpServletRequest request = request();
+        request.setRemoteAddr("27.60.40.75");
+        assertEquals("27.60.40.75", EventLogRequest.fromRequestContext(context(request), criteria).getClientIp());
+    }
+
+    @Test
+    public void test_should_not_accept_hostnames_or_internal_proxy_addresses() {
+        for (String address : new String[]{"backend.internal", "192.168.89.50", "127.0.0.1", "169.254.169.254", "::1", "fd00::1234", "fe80::1234", "not-an-ip"}) {
+            MockHttpServletRequest request = request();
+            request.addHeader("X-Real-IP", address);
+            assertEquals(address, "", EventLogRequest.fromRequestContext(context(request), criteria).getClientIp());
+        }
+    }
+
+    @Test
+    public void test_should_accept_public_ipv6_addresses() {
+        MockHttpServletRequest request = request();
+        request.addHeader("X-Real-IP", "2606:4700:4700::1111");
+        assertEquals("2606:4700:4700::1111", EventLogRequest.fromRequestContext(context(request), criteria).getClientIp());
     }
 
 
@@ -87,6 +110,13 @@ public class EventLogRequestTest {
 
         assertEquals("9876543210", eventLogRequest.getLoginUser());
         assertNull(eventLogRequest.getRequestBody());
+    }
+
+    @Test
+    public void test_should_not_log_arbitrary_text_as_a_mobile_number() {
+        MockHttpServletRequest request = request();
+        request.setContent("{\"otp\":{\"mobileNumber\":\"private-auth-token\"}}".getBytes());
+        assertEquals("", EventLogRequest.fromRequestContext(context(request), criteria).getLoginUser());
     }
 
     private MockHttpServletRequest request() {

@@ -78,6 +78,34 @@ For endpoints which requires rate throttling, below mentioned property has to be
 
 - NA
 
+### Login audit and safe error responses
+
+`POST /user-otp/v1/_send` emits one `LOGIN_AUDIT` JSON line independently of
+`EVENTLOG_ENABLED` and the Kafka event URL whitelist. Kafka event publishing remains
+controlled by those existing settings; it does not need to be enabled for Grafana.
+The audit records OTP-send attempts, not completed authenticated sessions.
+
+The audit contains only `timestamp`, `method`, `url`, `statusCode`, `loginUser`, and
+`clientIp`. Request/response bodies, query strings, referrers, and tokens are excluded.
+`loginUser` is a validated mobile number; private, loopback, link-local, multicast,
+and malformed IPs are omitted. The trusted ingress must overwrite client-supplied
+`X-Real-IP` and `X-Forwarded-For` headers before forwarding to Zuul, and direct access
+to Zuul must be restricted. These headers alone do not prove a client's identity.
+Restrict Grafana/Loki access because mobile numbers and public IPs are personal data.
+
+Gateway exceptions and upstream HTTP 5xx responses use the existing `Errors` JSON
+envelope with a safe `message`, preserving the HTTP status. Frontends should display
+`Errors[0].message` rather than an exception name or raw response. HTTP 502/503 use
+a service-unavailable message; HTTP 504 uses a timeout message; other server errors
+use a generic retry message. Diagnostic exception details remain in server logs.
+Ordinary validation/authentication responses remain unchanged. Proxy and server
+identification headers are not forwarded. This does not sanitize arbitrary successful
+application payloads or headers added later by the ingress.
+
+Build and deploy the updated **organization repository** Zuul image to activate
+these changes. Pushing source alone does not update running pods or recover missing
+historical audit events.
+
 ### Kafka Producers
 
 - NA

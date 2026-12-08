@@ -11,6 +11,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.PostConstruct;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @Component
 @Slf4j
@@ -41,14 +43,27 @@ public class EventLoggerUtil {
     public Object logCurrentRequest(String topic){
         try {
             EventLogRequest request = EventLogRequest.fromRequestContext(RequestContext.getCurrentContext(), criteria);
-            try {
-                log.info("LOGIN_AUDIT {}", new ObjectMapper().writeValueAsString(request));
-            } catch (Exception ignore) {
-            }
             producer.push(topic, request);
         } catch (Exception ex) {
             log.error("event logger", ex);
         }
         return null;
+    }
+
+    public void logLoginAudit() {
+        try {
+            EventLogRequest request = EventLogRequest.fromRequestContext(RequestContext.getCurrentContext(),
+                RequestCaptureCriteria.builder().build());
+            Map<String, Object> audit = new LinkedHashMap<>();
+            audit.put("timestamp", request.getTimestamp());
+            audit.put("method", request.getMethod());
+            audit.put("url", request.getUrl());
+            audit.put("statusCode", request.getStatusCode());
+            audit.put("loginUser", request.getLoginUser());
+            audit.put("clientIp", request.getClientIp());
+            log.info("LOGIN_AUDIT {}", new ObjectMapper().writeValueAsString(audit));
+        } catch (Exception exception) {
+            log.warn("Unable to write login audit record");
+        }
     }
 }

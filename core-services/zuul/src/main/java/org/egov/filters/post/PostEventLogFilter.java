@@ -5,6 +5,7 @@ import com.netflix.zuul.context.RequestContext;
 import com.netflix.zuul.exception.ZuulException;
 import lombok.extern.slf4j.Slf4j;
 import org.egov.Utils.EventLoggerUtil;
+import org.egov.model.EventLogRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -41,6 +42,10 @@ public class PostEventLogFilter extends ZuulFilter {
     @Override
     public boolean shouldFilter() {
         RequestContext ctx = RequestContext.getCurrentContext();
+        return EventLogRequest.isLoginAuditRequest(ctx) || shouldPublishEvent(ctx);
+    }
+
+    private boolean shouldPublishEvent(RequestContext ctx) {
         String requestURL = ctx.getRequest().getRequestURI();
         Boolean toLog = urlsWhiteList.stream().anyMatch(url -> requestURL.startsWith(url)) || urlsWhiteList.isEmpty();
         return eventLogEnabled && toLog;
@@ -48,6 +53,13 @@ public class PostEventLogFilter extends ZuulFilter {
 
     @Override
     public Object run() throws ZuulException {
-        return eventLoggerUtil.logCurrentRequest(eventLogSuccessTopic);
+        RequestContext ctx = RequestContext.getCurrentContext();
+        if (EventLogRequest.isLoginAuditRequest(ctx)) {
+            eventLoggerUtil.logLoginAudit();
+        }
+        if (shouldPublishEvent(ctx)) {
+            return eventLoggerUtil.logCurrentRequest(eventLogSuccessTopic);
+        }
+        return null;
     }
 }

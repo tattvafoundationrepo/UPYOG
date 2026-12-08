@@ -10,11 +10,13 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.io.IOUtils;
+import org.apache.http.conn.util.InetAddressUtils;
 import org.egov.Utils.Utils;
 import org.egov.contract.User;
 
 import javax.servlet.http.HttpServletRequest;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -162,9 +164,10 @@ public class EventLogRequest {
                 return "";
             }
             JsonNode otp = objectMapper.readTree(body).path("otp");
-            return otp.path("mobileNumber").asText("");
+            String mobileNumber = otp.path("mobileNumber").asText("");
+            return mobileNumber.matches("\\+?[0-9]{10,15}") ? mobileNumber : "";
         } catch (Exception e) {
-            log.debug("Exception while extracting login user", e);
+            log.debug("Unable to extract login user");
             return "";
         }
     }
@@ -180,8 +183,9 @@ public class EventLogRequest {
         return IOUtils.toString(ctx.getRequest().getInputStream());
     }
 
-    private static boolean isLoginAuditRequest(RequestContext ctx) {
-        return USER_OTP_SEND_URI.equals(ctx.getRequest().getRequestURI());
+    public static boolean isLoginAuditRequest(RequestContext ctx) {
+        return "POST".equalsIgnoreCase(ctx.getRequest().getMethod())
+            && USER_OTP_SEND_URI.equals(ctx.getRequest().getRequestURI());
     }
 
     private static String getClientIp(HttpServletRequest request) {
@@ -192,6 +196,24 @@ public class EventLogRequest {
                 ? forwardedFor.split(",")[0].trim()
                 : request.getRemoteAddr();
         }
-        return ip;
+        if (ip == null) {
+            return "";
+        }
+        ip = ip.trim();
+        if (!InetAddressUtils.isIPv4Address(ip) && !InetAddressUtils.isIPv6Address(ip)) {
+            return "";
+        }
+        try {
+            InetAddress address = InetAddress.getByName(ip);
+            byte[] bytes = address.getAddress();
+            if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                || address.isSiteLocalAddress() || address.isMulticastAddress()
+                || (bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc)) {
+                return "";
+            }
+            return ip;
+        } catch (IOException exception) {
+            return "";
+        }
     }
 }

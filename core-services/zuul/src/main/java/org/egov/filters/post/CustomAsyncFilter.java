@@ -102,7 +102,6 @@ public class CustomAsyncFilter extends ZuulFilter {
 	private String readRequestBody(HttpServletRequest request) {
 		CustomRequestWrapper requestWrapper = new CustomRequestWrapper(request);
 		String body = requestWrapper.getPayload();
-		log.info("body:" + body);
 		return body;
 	}
 

@@ -9,6 +9,7 @@ import org.apache.commons.io.IOUtils;
 import org.egov.exceptions.CustomException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cloud.netflix.zuul.util.ZuulRuntimeException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpClientErrorException;
 import java.io.IOException;
@@ -60,6 +61,18 @@ public class ExceptionUtils {
     }
 
     private static void _setExceptionBody(HttpStatus status, Object body) throws JsonProcessingException {
+        if (status.is5xxServerError()) {
+            String code = "INTERNAL_SERVER_ERROR";
+            String message = "Something went wrong. Please try again later.";
+            if (status == HttpStatus.GATEWAY_TIMEOUT) {
+                code = "GATEWAY_TIMEOUT";
+                message = "The request timed out. Please try again.";
+            } else if (status == HttpStatus.BAD_GATEWAY || status == HttpStatus.SERVICE_UNAVAILABLE) {
+                code = "SERVICE_UNAVAILABLE";
+                message = "The service is temporarily unavailable. Please try again later.";
+            }
+            body = getErrorInfoObject(code, message, null);
+        }
         _setExceptionBody(status, getObjectJSONString(body));
     }
 
@@ -69,6 +82,11 @@ public class ExceptionUtils {
         ctx.setSendZuulResponse(false);
         ctx.setResponseStatusCode(status.value());
         ctx.getResponse().setContentType("application/json");
+        IOUtils.closeQuietly(ctx.getResponseDataStream());
+        ctx.setResponseDataStream(null);
+        ctx.setResponseGZipped(false);
+        ctx.getZuulResponseHeaders().removeIf(header -> "Content-Encoding".equalsIgnoreCase(header.first())
+            || "Content-Length".equalsIgnoreCase(header.first()));
         if (body == null)
             body = "{}";
         ctx.setResponseBody(body);
@@ -91,7 +109,10 @@ public class ExceptionUtils {
 
         try {
             if (e == null) {
-                if (ctx.getResponseStatusCode() == HttpStatus.NOT_FOUND.value()) {
+                if (ctx.getResponseStatusCode() >= 500) {
+                    HttpStatus status = HttpStatus.resolve(ctx.getResponseStatusCode());
+                    _setExceptionBody(status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status, (Object) null);
+                } else if (ctx.getResponseStatusCode() == HttpStatus.NOT_FOUND.value()) {
                     _setExceptionBody(HttpStatus.NOT_FOUND, getErrorInfoObject("ResourceNotFoundException",
                         "The resource - " + ctx.getRequest().getRequestURI() + " not found", null));
                 } else if (ctx.getResponseStatusCode() == HttpStatus.BAD_REQUEST.value()) {
@@ -103,17 +124,30 @@ public class ExceptionUtils {
                 return;
             }
 
-            while ((e instanceof ZuulException || e.getClass().equals(RuntimeException.class)) && e.getCause() != null)
+            HttpStatus errorStatus = HttpStatus.INTERNAL_SERVER_ERROR;
+            while (e instanceof ZuulException || e instanceof ZuulRuntimeException || e.getClass().equals(RuntimeException.class)) {
+                if (e instanceof ZuulException) {
+                    HttpStatus status = HttpStatus.resolve(((ZuulException) e).nStatusCode);
+                    if (status != null && status.is5xxServerError()) {
+                        errorStatus = status;
+                    }
+                }
+                if (e.getCause() == null) {
+                    break;
+                }
                 e = e.getCause();
+            }
+
+            logger.error("Gateway request failed", e);
 
             String exceptionName = e.getClass().getSimpleName();
             String exceptionMessage = ((Throwable) e).getMessage();
 
             if (exceptionName.equalsIgnoreCase("HttpHostConnectException") ||
                 exceptionName.equalsIgnoreCase("ResourceAccessException")) {
-                _setExceptionBody(HttpStatus.BAD_GATEWAY, getErrorInfoObject(exceptionName, "The backend service is unreachable", null));
+                _setExceptionBody(errorStatus == HttpStatus.GATEWAY_TIMEOUT ? errorStatus : HttpStatus.BAD_GATEWAY,
+                    (Object) null);
             } else if (exceptionName.equalsIgnoreCase("NullPointerException")) {
-                e.printStackTrace();
                 _setExceptionBody(HttpStatus.INTERNAL_SERVER_ERROR, getErrorInfoObject(exceptionName, exceptionMessage, exceptionMessage));
             } else if (exceptionName.equalsIgnoreCase("HttpClientErrorException")) {
                 String existingResponse = ((HttpClientErrorException) e).getResponseBodyAsString();
@@ -131,7 +165,7 @@ public class ExceptionUtils {
                 CustomException ce = (CustomException)e;
                 _setExceptionBody(HttpStatus.valueOf(ce.nStatusCode), getErrorInfoObject(exceptionName, exceptionMessage, exceptionMessage));
             } else {
-                _setExceptionBody(HttpStatus.INTERNAL_SERVER_ERROR, getErrorInfoObject(exceptionName, exceptionMessage, exceptionMessage));
+                _setExceptionBody(errorStatus, (Object) null);
             }
         } catch (Exception e1) {
             logger.error("Exception while raising error filter exception: " + e1.getMessage());

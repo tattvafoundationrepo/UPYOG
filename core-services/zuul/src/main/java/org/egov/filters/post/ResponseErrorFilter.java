@@ -31,6 +31,7 @@ public class ResponseErrorFilter extends ZuulFilter {
     @Override
     public boolean shouldFilter() {
         return RequestContext.getCurrentContext().containsKey("error.status_code")
+            || RequestContext.getCurrentContext().getResponseStatusCode() >= 500
             || RequestContext.getCurrentContext().getResponseStatusCode() == HttpStatus.NOT_FOUND.value()
             || RequestContext.getCurrentContext().getResponseStatusCode() == HttpStatus.BAD_REQUEST.value();
     }

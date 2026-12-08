@@ -51,10 +51,10 @@ public class PreHookFilter extends ZuulFilter {
             ctx.setRequest(requestWrapper);
         } catch (HttpClientErrorException|HttpServerErrorException e) {
             log.error("Pre-Hook - Http Exception Occurred", e);
-            ExceptionUtils.raiseCustomException(e.getStatusCode(), "PRE_HOOK_ERROR - Pre-hook url threw an error - " + e.getMessage());
+            ExceptionUtils.raiseCustomException(e.getStatusCode(), "The request could not be processed by a required service.");
         } catch (Exception e) {
             log.error("Pre-Hook - Exception Occurred", e);
-            ExceptionUtils.raiseCustomException(HttpStatus.BAD_REQUEST, "PRE_HOOK_ERROR - Pre-hook url threw an error - " + e.getMessage());
+            ExceptionUtils.raiseCustomException(HttpStatus.BAD_REQUEST, "The request could not be processed by a required service.");
         }
 
         return null;

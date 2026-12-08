@@ -52,10 +52,10 @@ public class PostHookFilter extends ZuulFilter {
                 String.class);
         } catch (HttpClientErrorException| HttpServerErrorException e) {
             log.error("POST-Hook - Http Exception Occurred", e);
-            ExceptionUtils.raiseCustomException(e.getStatusCode(), "POST_HOOK_ERROR - Post-hook url threw an error - " + e.getMessage());
+            ExceptionUtils.raiseCustomException(e.getStatusCode(), "The response could not be processed by a required service.");
         } catch (Exception e) {
             log.error("POST-Hook - Exception Occurred", e);
-            ExceptionUtils.raiseCustomException(HttpStatus.BAD_REQUEST, "POST_HOOK_ERROR - Post-hook url threw an error - " + e.getMessage());
+            ExceptionUtils.raiseCustomException(HttpStatus.BAD_REQUEST, "The response could not be processed by a required service.");
         }
 
         ctx.setResponseBody(response);

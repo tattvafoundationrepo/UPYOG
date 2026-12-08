@@ -1,5 +1,8 @@
 package org.egov.filters.pre;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.netflix.zuul.context.RequestContext;
 import org.apache.commons.io.IOUtils;
 import org.egov.Resources;
@@ -7,15 +10,19 @@ import org.egov.contract.Role;
 import org.egov.contract.User;
 import org.junit.Before;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class RequestEnrichmentFilterTest {
@@ -37,6 +44,32 @@ public class RequestEnrichmentFilterTest {
     @Test
     public void test_should_always_execute_filter() {
         assertTrue(filter.shouldFilter());
+    }
+
+    @Test
+    public void test_should_not_log_tokens_or_enriched_personal_data() {
+        Logger logger = (Logger) LoggerFactory.getLogger(RequestEnrichmentFilter.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/user-otp/v1/_send");
+            request.setContentType(MediaType.APPLICATION_JSON_VALUE);
+            request.setContent(("{\"RequestInfo\":{\"authToken\":\"private-auth-token\"},"
+                + "\"otp\":{\"mobileNumber\":\"private-mobile\"}}").getBytes(StandardCharsets.UTF_8));
+            RequestContext.getCurrentContext().setRequest(request);
+            RequestContext.getCurrentContext().set("USER_INFO", getUser());
+            filter.run();
+
+            String messages = appender.list.stream()
+                .map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
+            assertFalse(messages.contains("private-auth-token"));
+            assertFalse(messages.contains("private-mobile"));
+            assertFalse(messages.contains("fu@bar.com"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

@@ -31,6 +31,10 @@ public class ZuulSecurityPropertiesTest {
         assertTrue(ignoredHeaders.contains("X-Forwarded-Prefix"));
         assertTrue(ignoredHeaders.contains("X-Forwarded-Server"));
         assertTrue(ignoredHeaders.contains("X-Real-IP"));
+        assertTrue(ignoredHeaders.contains("Forwarded"));
+        assertTrue(ignoredHeaders.contains("Server"));
+        assertTrue(ignoredHeaders.contains("Via"));
+        assertTrue(ignoredHeaders.contains("X-Powered-By"));
     }
 
     @Test
