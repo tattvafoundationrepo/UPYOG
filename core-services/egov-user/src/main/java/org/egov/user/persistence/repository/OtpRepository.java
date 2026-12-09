@@ -1,5 +1,7 @@
 package org.egov.user.persistence.repository;
 
+import java.util.Optional;
+
 import lombok.extern.slf4j.Slf4j;
 import org.egov.tracer.model.ServiceCallException;
 import org.egov.user.domain.model.OtpValidationRequest;
@@ -48,15 +50,15 @@ public class OtpRepository {
      * rest call to egov-otp to validate the otp.
      *
      * @param request
-     * @return
+     * @return the token egov-otp validated (its {@code UUID} says which one); empty when it validated none
      */
-    public boolean validateOtp(OtpValidateRequest request) {
+    public Optional<Otp> validateOtp(OtpValidateRequest request) {
         try {
             OtpResponse otpResponse = restTemplate.postForObject(otpValidateEndpoint, request, OtpResponse.class);
-            if (null != otpResponse && null != otpResponse.getOtp())
-                return otpResponse.getOtp().isValidationSuccessful();
+            if (null != otpResponse && null != otpResponse.getOtp() && otpResponse.getOtp().isValidationSuccessful())
+                return Optional.of(otpResponse.getOtp());
             else
-                return false;
+                return Optional.empty();
         } catch (HttpClientErrorException e) {
             log.error("Otp validation failed", e);
             throw new ServiceCallException(e.getResponseBodyAsString());

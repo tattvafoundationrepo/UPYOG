@@ -4,12 +4,13 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.egov.tracer.model.CustomException;
 import org.egov.user.domain.exception.InvalidUpdatePasswordRequestException;
@@ -33,6 +34,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class PasswordUpdateErrorTranslator {
 
     private static final String OTP_VALIDATION_UNSUCCESSFUL = "OTP.VALIDATION_UNSUCCESSFUL";
+    // Sent by LatestOtpValidator AFTER OTP.VALIDATION_UNSUCCESSFUL when "Resend OTP" has replaced the OTP entered.
+    private static final String OTP_SUPERSEDED = "OTP.SUPERSEDED";
     private static final String USER_NOT_FOUND = UserNotFoundException.class.getSimpleName();
     private static final String CURRENT_PASSWORD_MISMATCH = PasswordMismatchException.class.getSimpleName();
     // Thrown when the user type logs in with an OTP and so has no password to change.
@@ -41,18 +44,21 @@ public class PasswordUpdateErrorTranslator {
     private static final Set<String> PASSWORD_POLICY_CODES = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList("INVALID_PWD_PATTERN", "INVALID_PWD_LENGTH")));
 
+    // Both maps are in priority order: when a response carries several mapped codes, the first entry here wins.
     private static final Map<String, PasswordUpdateError> FORGOT_PASSWORD_ERRORS;
     // No USER_NOT_FOUND here: the username comes from the auth token, so it is not something the user can fix.
     private static final Map<String, PasswordUpdateError> UPDATE_PASSWORD_ERRORS;
 
     static {
-        Map<String, PasswordUpdateError> forgot = new HashMap<>();
+        Map<String, PasswordUpdateError> forgot = new LinkedHashMap<>();
+        // Before OTP_VALIDATION_UNSUCCESSFUL, which comes with it.
+        forgot.put(OTP_SUPERSEDED, PasswordUpdateError.OTP_SUPERSEDED);
         forgot.put(OTP_VALIDATION_UNSUCCESSFUL, PasswordUpdateError.INVALID_OTP);
         forgot.put(USER_NOT_FOUND, PasswordUpdateError.INVALID_USERNAME);
         forgot.put(UPDATE_NOT_ALLOWED, PasswordUpdateError.PASSWORD_UPDATE_NOT_ALLOWED);
         FORGOT_PASSWORD_ERRORS = Collections.unmodifiableMap(forgot);
 
-        Map<String, PasswordUpdateError> update = new HashMap<>();
+        Map<String, PasswordUpdateError> update = new LinkedHashMap<>();
         update.put(CURRENT_PASSWORD_MISMATCH, PasswordUpdateError.INCORRECT_CURRENT_PASSWORD);
         update.put(UPDATE_NOT_ALLOWED, PasswordUpdateError.PASSWORD_UPDATE_NOT_ALLOWED);
         UPDATE_PASSWORD_ERRORS = Collections.unmodifiableMap(update);
@@ -100,11 +106,11 @@ public class PasswordUpdateErrorTranslator {
             return Optional.of(PasswordUpdateError.INVALID_PASSWORD.toException(String.join(" ", policyMessages)));
         }
 
-        return errors.stream()
-                .map(error -> errorsByCode.get(error.getCode()))
-                .filter(mapped -> mapped != null)
+        Set<String> codes = errors.stream().map(UpstreamError::getCode).collect(Collectors.toSet());
+        return errorsByCode.entrySet().stream()
+                .filter(mapped -> codes.contains(mapped.getKey()))
                 .findFirst()
-                .map(mapped -> mapped.toException());
+                .map(mapped -> mapped.getValue().toException());
     }
 
     private List<UpstreamError> parseErrors(String responseBody) {

@@ -18,6 +18,7 @@ public enum PasswordUpdateError {
     INVALID_PASSWORD("The new password does not meet the password requirements. %s"),
     INVALID_OTP("The OTP you entered is incorrect. Please enter the correct OTP."),
     OTP_EXPIRED("The OTP has expired. Please resend the OTP and try again."),
+    OTP_SUPERSEDED("This OTP is no longer valid because a new OTP was sent. Please enter the latest OTP."),
     INVALID_USERNAME("No account was found for the username you entered. Please check the username and try again."),
     INCORRECT_CURRENT_PASSWORD("The current password you entered is incorrect."),
     PASSWORD_UPDATE_NOT_ALLOWED("Password change is not available for this account type."),

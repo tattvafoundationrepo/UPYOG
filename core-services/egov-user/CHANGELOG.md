@@ -12,6 +12,10 @@ All notable changes to this module will be documented in this file.
   (read-only; needs egov-user and egov-otp on the same database)
 - `POST /forget/_password` and `POST /update/_password` answer `ENCRYPTION_KEY_MISMATCH` instead of a misleading
   `PASSWORD_MISMATCH` when the page encrypted the request with a public key this instance does not hold
+- Only the latest OTP sent to a mobile number is accepted (password reset, citizen OTP login, citizen registration):
+  egov-otp also accepts an OTP that "Resend OTP" has replaced. egov-user rejects it like a wrong OTP, with a second
+  error field `OTP.SUPERSEDED`; `POST /forget/_password` answers `OTP_SUPERSEDED`. Reads egov-otp's `eg_token` table;
+  if it cannot, the OTP is accepted as before and an error is logged
 
 ## 2.0.0 - 2025-04-20
 - Added 3 Api endpoints V2 for new address fields to create, update and search users

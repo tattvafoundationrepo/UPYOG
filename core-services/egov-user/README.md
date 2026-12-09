@@ -37,6 +37,11 @@ Feature List:
   - User registration using OTP
   - OTP based login
 
+Only the latest OTP sent to a mobile number is accepted, for password reset, OTP login and registration alike. egov-otp
+accepts every unexpired, unused OTP of the number, so after "Resend OTP" egov-user rejects the earlier one like a wrong
+OTP, with a second error field `OTP.SUPERSEDED`. The check reads egov-otp's `eg_token` table, so egov-user and egov-otp
+must share the database; if it cannot be read, the OTP is accepted as before and an error is logged.
+
 
 #### Configurations
 
@@ -118,6 +123,7 @@ used, then calls `/password/nologin/_update`. Errors carry user-facing codes suc
 OTP exactly like a wrong one, so a rejected OTP is compared with the user's 3 latest expired, unused OTPs, read from
 egov-otp's `eg_token` table. This read-only check needs egov-user and egov-otp on the same database; if it fails, the
 answer stays `INVALID_OTP`.
+An OTP that "Resend OTP" has replaced is answered `OTP_SUPERSEDED` (see the OTP note under Features).
 
 p) `POST /update/_password`
 

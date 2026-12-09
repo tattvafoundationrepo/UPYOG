@@ -11,11 +11,21 @@ import org.junit.runner.RunWith;
 import org.mockito.runners.MockitoJUnitRunner;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.MapperFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import java.util.Collections;
+import java.util.Optional;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -59,7 +69,7 @@ public class OtpRepositoryTest {
                         MediaType.APPLICATION_JSON_UTF8));
         final OtpValidateRequest request = buildValidateRequest();
 
-        boolean isOtpValidated = otpRepository.validateOtp(request);
+        boolean isOtpValidated = otpRepository.validateOtp(request).isPresent();
 
         server.verify();
         assertEquals(Boolean.FALSE, isOtpValidated);
@@ -74,7 +84,7 @@ public class OtpRepositoryTest {
                         MediaType.APPLICATION_JSON_UTF8));
         final OtpValidateRequest request = buildValidateRequest();
 
-        boolean isOtpValidated = otpRepository.validateOtp(request);
+        boolean isOtpValidated = otpRepository.validateOtp(request).isPresent();
 
         server.verify();
         assertEquals(Boolean.TRUE, isOtpValidated);
@@ -106,6 +116,35 @@ public class OtpRepositoryTest {
 
         server.verify();
         assertFalse(isOtpValidated);
+    }
+
+    @Test
+    public void validateOtp_returnsTheTokenEgovOtpValidated_withItsUuid() {
+        // egov-otp's answer to a successful /otp/v1/_validate (OtpController: new OtpResponse(token)).
+        String egovOtpResponse = "{\"responseInfo\":null,\"otp\":{\"otp\":\"123456\","
+                + "\"UUID\":\"6f1c2a4e-2222-4b7a-9d55-0a1b2c3d4e5f\",\"identity\":\"9988776655\","
+                + "\"tenantId\":\"default\",\"isValidationSuccessful\":true}}";
+        RestTemplate restTemplate = new RestTemplate(Collections.<HttpMessageConverter<?>>singletonList(
+                jsonConverterLikeTheService()));
+        MockRestServiceServer otpService = MockRestServiceServer.bindTo(restTemplate).build();
+        otpService.expect(once(), requestTo("http://otp-host.com/otp/_validate")).andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(egovOtpResponse, MediaType.APPLICATION_JSON_UTF8));
+        OtpRepository repository = new OtpRepository("http://otp-host.com/", "otp/_search", "otp/_validate",
+                restTemplate);
+
+        Optional<org.egov.user.persistence.dto.Otp> validated = repository.validateOtp(buildValidateRequest());
+
+        otpService.verify();
+        assertTrue(validated.isPresent());
+        assertEquals("6f1c2a4e-2222-4b7a-9d55-0a1b2c3d4e5f", validated.get().getUuid());
+    }
+
+    /** As EgovUserApplication configures JSON binding: lenient and case-insensitive. */
+    private static MappingJackson2HttpMessageConverter jsonConverterLikeTheService() {
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        mapper.configure(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES, true);
+        return new MappingJackson2HttpMessageConverter(mapper);
     }
 
     private OtpValidationRequest buildRequest() {

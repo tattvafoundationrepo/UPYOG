@@ -1,6 +1,7 @@
 package org.egov.user.persistence.repository;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import java.sql.Timestamp;
@@ -9,6 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.After;
 import org.junit.Before;
@@ -17,8 +19,8 @@ import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 
 /**
- * The expired-OTP lookup against egov-otp's {@code eg_token} table (its V20170303153029 and V20170921000000
- * migrations), on an in-memory H2 database in PostgreSQL mode.
+ * The expired-OTP and latest-OTP lookups against egov-otp's {@code eg_token} table (its V20170303153029 and
+ * V20170921000000 migrations), on an in-memory H2 database in PostgreSQL mode.
  */
 public class OtpTokenRepositoryTest {
 
@@ -79,6 +81,43 @@ public class OtpTokenRepositoryTest {
 
         assertTrue(repository.findLatestExpiredOtps("9999999999", "mh.mumbai", 3).isEmpty());
         assertEquals(Collections.emptyList(), repository.findLatestExpiredOtps("7777777777", "mh.mumbai", 3));
+    }
+
+    @Test
+    public void findLatestOtpId_returnsTheNewestTokenOfTheIdentity_whateverItsState() {
+        long now = databaseNowMillis();
+        insertToken("first-sent", "9999999999", "mh.mumbai", "N", now - 120_000L);
+        insertToken("resent", "9999999999", "mh.mumbai", "Y", now - 60_000L);
+        insertToken("other-identity", "8888888888", "mh.mumbai", "N", now);
+        insertToken("other-tenant", "9999999999", "mh", "N", now);
+
+        assertEquals(Optional.of("resent"), repository.findLatestOtpId("9999999999", "mh.mumbai"));
+    }
+
+    @Test
+    public void findLatestOtpId_ranksTokensWithoutCreationMillisAsOldest() {
+        // createddatenew was added to eg_token later. PostgreSQL sorts NULLs first in DESC order, hence NULLS LAST in
+        // the query; H2 1.4.199 sorts them last anyway, so here this only shows such rows never count as the latest.
+        long now = databaseNowMillis();
+        insertToken("latest", "9999999999", "mh.mumbai", "N", now - 60_000L);
+        jdbcTemplate.update("INSERT INTO eg_token (id, tenantid, tokennumber, tokenidentity, validated, ttlsecs, "
+                + "createddate, createdby) VALUES ('legacy', 'mh.mumbai', 'legacy', '9999999999', 'N', 900, "
+                + "CURRENT_TIMESTAMP, 0)", new HashMap<String, Object>());
+
+        assertEquals(Optional.of("latest"), repository.findLatestOtpId("9999999999", "mh.mumbai"));
+    }
+
+    @Test
+    public void otpExists_isTrueOnlyForATokenInTheTable() {
+        insertToken("6f1c2a4e-1111-4b7a-9d55-0a1b2c3d4e5f", "9999999999", "mh.mumbai", "Y", databaseNowMillis());
+
+        assertTrue(repository.otpExists("6f1c2a4e-1111-4b7a-9d55-0a1b2c3d4e5f"));
+        assertFalse(repository.otpExists("6f1c2a4e-2222-4b7a-9d55-0a1b2c3d4e5f"));
+    }
+
+    @Test
+    public void findLatestOtpId_withoutTokens_isEmpty() {
+        assertEquals(Optional.empty(), repository.findLatestOtpId("9999999999", "mh.mumbai"));
     }
 
     /**

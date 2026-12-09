@@ -91,6 +91,11 @@ public class OAuthControllerTest {
     private static final String WRONG_OTP_BODY = "{\"ResponseInfo\":null,\"error\":{\"code\":400,"
             + "\"message\":\"OTP validation unsuccessful\","
             + "\"fields\":[{\"code\":\"OTP.VALIDATION_UNSUCCESSFUL\",\"message\":\"OTP validation unsuccessful\"}]}}";
+    // LatestOtpValidator's rejection of an OTP that a resend has replaced.
+    private static final String SUPERSEDED_OTP_BODY = "{\"responseInfo\":null,\"error\":{\"code\":400,"
+            + "\"message\":\"OTP validation unsuccessful\","
+            + "\"fields\":[{\"code\":\"OTP.VALIDATION_UNSUCCESSFUL\",\"message\":\"OTP validation unsuccessful\"},"
+            + "{\"code\":\"OTP.SUPERSEDED\",\"message\":\"A newer OTP has been sent to this mobile number\"}]}}";
     private static final String USER_NOT_FOUND_BODY = "{\"Errors\":[{\"code\":\"UserNotFoundException\","
             + "\"message\":\"An unhandled exception occurred on the server\"}]}";
     private static final String WRONG_CURRENT_PASSWORD_BODY = "{\"Errors\":[{\"code\":\"PasswordMismatchException\","
@@ -448,6 +453,16 @@ public class OAuthControllerTest {
 
         assertEquals("OTP_EXPIRED", error.getCode());
         assertEquals("The OTP has expired. Please resend the OTP and try again.", error.getMessage());
+    }
+
+    @Test
+    public void forgetPassword_withOtpSupersededByAResend_throwsOtpSuperseded_withoutTheExpiryCheck() {
+        whenPasswordUpdateSentTo(FORGOT_URL).thenThrow(clientError(HttpStatus.BAD_REQUEST, SUPERSEDED_OTP_BODY));
+
+        CustomException error = rejection(() -> controller.forgetPassword(forgotRequest("Bmc@2026")));
+
+        assertEquals("OTP_SUPERSEDED", error.getCode());
+        verifyZeroInteractions(otpExpiryService);
     }
 
     @Test

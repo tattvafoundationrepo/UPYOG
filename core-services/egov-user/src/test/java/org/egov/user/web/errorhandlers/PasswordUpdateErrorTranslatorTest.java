@@ -18,6 +18,12 @@ public class PasswordUpdateErrorTranslatorTest {
             + "\"message\":\"OTP validation unsuccessful\",\"description\":null,"
             + "\"fields\":[{\"code\":\"OTP.VALIDATION_UNSUCCESSFUL\",\"message\":\"OTP validation unsuccessful\","
             + "\"field\":\"otp.otp\"}]}}";
+    // LatestOtpValidator: egov-otp's rejection unchanged in front, then the reason.
+    private static final String SUPERSEDED_OTP_BODY = "{\"responseInfo\":null,\"error\":{\"code\":400,"
+            + "\"message\":\"OTP validation unsuccessful\",\"description\":null,"
+            + "\"fields\":[{\"code\":\"OTP.VALIDATION_UNSUCCESSFUL\",\"message\":\"OTP validation unsuccessful\","
+            + "\"field\":\"otp.otp\"},{\"code\":\"OTP.SUPERSEDED\","
+            + "\"message\":\"A newer OTP has been sent to this mobile number\",\"field\":\"otp.otp\"}]}}";
     // UserService.validatePassword, rendered by the tracer.
     private static final String POLICY_BODY = "{\"ResponseInfo\":null,\"Errors\":[{\"code\":\"INVALID_PWD_PATTERN\","
             + "\"message\":\"Password MUST HAVE: Atleast one digit, one upper case, one lower case, one special "
@@ -47,6 +53,15 @@ public class PasswordUpdateErrorTranslatorTest {
         // egov-otp answers both alike; OAuthController then turns an expired one into OTP_EXPIRED.
         assertEquals("INVALID_OTP", error.getCode());
         assertEquals("The OTP you entered is incorrect. Please enter the correct OTP.", error.getMessage());
+    }
+
+    @Test
+    public void translateForgotPassword_otpSupersededByAResend_returnsOtpSuperseded_notInvalidOtp() {
+        CustomException error = present(translator.translateForgotPassword(SUPERSEDED_OTP_BODY));
+
+        assertEquals("OTP_SUPERSEDED", error.getCode());
+        assertEquals("This OTP is no longer valid because a new OTP was sent. Please enter the latest OTP.",
+                error.getMessage());
     }
 
     @Test

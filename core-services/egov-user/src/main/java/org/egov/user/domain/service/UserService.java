@@ -58,6 +58,7 @@ public class UserService {
     private EncryptionDecryptionUtil encryptionDecryptionUtil;
     private TokenStore tokenStore;
     private AddressRepository addressRepository;
+    private LatestOtpValidator latestOtpValidator;
 
     @Value("${egov.user.host}")
     private String userHost;
@@ -102,7 +103,8 @@ public class UserService {
                        @Value("${employee.login.password.otp.enabled}") boolean isEmployeeLoginOtpBased,
                        @Value("${egov.user.pwd.pattern}") String pwdRegex,
                        @Value("${egov.user.pwd.pattern.max.length}") Integer pwdMaxLength,
-                       @Value("${egov.user.pwd.pattern.min.length}") Integer pwdMinLength, AddressRepository addressRepository) {
+                       @Value("${egov.user.pwd.pattern.min.length}") Integer pwdMinLength,
+                       AddressRepository addressRepository, LatestOtpValidator latestOtpValidator) {
         this.userRepository = userRepository;
         this.otpRepository = otpRepository;
         this.passwordEncoder = passwordEncoder;
@@ -116,6 +118,7 @@ public class UserService {
         this.pwdMaxLength = pwdMaxLength;
         this.pwdMinLength = pwdMinLength;
         this.addressRepository = addressRepository;
+        this.latestOtpValidator = latestOtpValidator;
     }
 
     /**
@@ -360,8 +363,13 @@ public class UserService {
         RequestInfo requestInfo = RequestInfo.builder().action("validate").ts(System.currentTimeMillis()).build();
         OtpValidateRequest otpValidationRequest = OtpValidateRequest.builder().requestInfo(requestInfo).otp(otp)
                 .build();
-        return otpRepository.validateOtp(otpValidationRequest);
-
+        Optional<org.egov.user.persistence.dto.Otp> validatedOtp = otpRepository.validateOtp(otpValidationRequest);
+        if (!validatedOtp.isPresent()) {
+            return false;
+        }
+        // egov-otp also accepts an OTP that "Resend OTP" has replaced: only the latest one sent may be used.
+        latestOtpValidator.validate(user.getMobileNumber(), user.getTenantId(), validatedOtp.get().getUuid());
+        return true;
     }
 
 

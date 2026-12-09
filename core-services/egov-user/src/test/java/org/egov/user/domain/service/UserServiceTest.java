@@ -10,7 +10,9 @@ import org.egov.user.domain.model.enums.UserType;
 import org.egov.user.domain.service.utils.EncryptionDecryptionUtil;
 import org.egov.user.persistence.repository.AddressRepository;
 import org.egov.user.persistence.repository.FileStoreRepository;
+import org.egov.tracer.model.ServiceCallException;
 import org.egov.user.persistence.repository.OtpRepository;
+import org.egov.user.persistence.repository.OtpTokenRepository;
 import org.egov.user.persistence.repository.UserRepository;
 import org.egov.user.web.contract.Otp;
 import org.egov.user.web.contract.OtpValidateRequest;
@@ -40,6 +42,8 @@ import static org.mockito.Mockito.spy;
 public class UserServiceTest {
 
     private static final int DEFAULT_PASSWORD_EXPIRY_IN_DAYS = 90;
+    private static final String FIRST_OTP_ID = "6f1c2a4e-1111-4b7a-9d55-0a1b2c3d4e5f";
+    private static final String RESENT_OTP_ID = "6f1c2a4e-2222-4b7a-9d55-0a1b2c3d4e5f";
     @Mock
     private UserRepository userRepository;
 
@@ -60,6 +64,8 @@ public class UserServiceTest {
 
     @Mock
     private AddressRepository addressRepository;
+    @Mock
+    private LatestOtpValidator latestOtpValidator;
 
     private final List<Long> ID = Arrays.asList(1L, 2L);
     private final String EMAIL = "email@gmail.com";
@@ -76,7 +82,11 @@ public class UserServiceTest {
     public void before() {
         userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder, encryptionDecryptionUtil,
                 tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS,
-                isCitizenLoginOtpBased, isEmployeeLoginOtpBased, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository);
+                isCitizenLoginOtpBased, isEmployeeLoginOtpBased, pwdRegex, pwdMaxLength, pwdMinLength,
+                addressRepository, latestOtpValidator);
+        // What the mock answered while validateOtp returned a boolean (false): Mockito 1 answers null for Optional.
+        when(otpRepository.validateOtp(any(OtpValidateRequest.class)))
+                .thenReturn(Optional.<org.egov.user.persistence.dto.Otp>empty());
     }
 
 
@@ -150,7 +160,8 @@ public class UserServiceTest {
     public void test_should_not_create_citizenWithWrongUserName() {
         userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder,
                 encryptionDecryptionUtil, tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS,
-                true, false, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository);
+                true, false, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository,
+                latestOtpValidator);
         org.egov.user.domain.model.User domainUser = User.builder().username("TestUser").name("Test").active(true)
                 .tenantId("default").mobileNumber("123456789").type(UserType.CITIZEN).build();
         userService.createCitizen(domainUser, getValidRequestInfo());
@@ -163,7 +174,8 @@ public class UserServiceTest {
         org.egov.user.domain.model.User domainUser = mock(User.class);
         when(domainUser.getTenantId()).thenReturn("default");
         when((domainUser.getOtpValidationRequest())).thenReturn(getExpectedRequest());
-        when(otpRepository.validateOtp(buildOtpValidationRequest())).thenReturn(true);
+        when(otpRepository.validateOtp(buildOtpValidationRequest()))
+                .thenReturn(Optional.of(validatedOtp(FIRST_OTP_ID)));
         final User expectedUser = User.builder().build();
         when(userRepository.create(domainUser)).thenReturn(expectedUser);
 
@@ -410,7 +422,8 @@ public class UserServiceTest {
     public void test_should_throwexception_incaseofloginotpenabledastrue_forcitizen_update_password_request() {
         userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder,
                 encryptionDecryptionUtil, tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS,
-                true, isEmployeeLoginOtpBased, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository);
+                true, isEmployeeLoginOtpBased, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository,
+                latestOtpValidator);
         User user = User.builder().username("xyz").tenantId("default").type(UserType.CITIZEN).build();
         when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(user));
         final LoggedInUserUpdatePasswordRequest updatePasswordRequest = LoggedInUserUpdatePasswordRequest.builder()
@@ -428,7 +441,8 @@ public class UserServiceTest {
     public void test_should_throwexception_incaseofloginotpenabledastrue_foremployee_update_password_request() {
         userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder,
                 encryptionDecryptionUtil, tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS,
-                false, true, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository);
+                false, true, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository,
+                latestOtpValidator);
         User user = User.builder().username("xyz").tenantId("default").type(UserType.EMPLOYEE).build();
         when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(user));
         final LoggedInUserUpdatePasswordRequest updatePasswordRequest = LoggedInUserUpdatePasswordRequest.builder()
@@ -523,7 +537,7 @@ public class UserServiceTest {
                 .otpReference("123456")
                 .newPassword("P@ssw0rd")
                 .build();
-        when(otpRepository.validateOtp(any())).thenReturn(true);
+        when(otpRepository.validateOtp(any())).thenReturn(Optional.of(validatedOtp(FIRST_OTP_ID)));
         final User domainUser = mock(User.class);
         when(domainUser.getPassword()).thenReturn("P@ssw0rd");
         when(domainUser.getType()).thenReturn(UserType.SYSTEM);
@@ -561,7 +575,8 @@ public class UserServiceTest {
     public void test_notshould_update_password_whenCitizenotpconfigured_istrue() throws Exception {
         userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder,
                 encryptionDecryptionUtil, tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS,
-                true, false, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository);
+                true, false, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository,
+                latestOtpValidator);
         final NonLoggedInUserUpdatePasswordRequest request = NonLoggedInUserUpdatePasswordRequest.builder()
                 .otpReference("123456")
                 .userName("xyz")
@@ -581,7 +596,8 @@ public class UserServiceTest {
     public void test_notshould_update_password_whenEmployeeotpconfigured_istrue() throws Exception {
         userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder,
                 encryptionDecryptionUtil, tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS,
-                false, true, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository);
+                false, true, pwdRegex, pwdMaxLength, pwdMinLength, addressRepository,
+                latestOtpValidator);
         final NonLoggedInUserUpdatePasswordRequest request = NonLoggedInUserUpdatePasswordRequest.builder()
                 .userName("xyz")
                 .tenantId("default")
@@ -601,7 +617,8 @@ public class UserServiceTest {
         org.egov.user.domain.model.User domainUser = mock(User.class);
         when((domainUser.getOtpValidationRequest())).thenReturn(getExpectedRequest());
         // when(otpRepository.isOtpValidationComplete(getExpectedRequest())).thenReturn(true);
-        when(otpRepository.validateOtp((getOtpValidationRequest()))).thenReturn(true);
+        when(otpRepository.validateOtp((getOtpValidationRequest())))
+                .thenReturn(Optional.of(validatedOtp(FIRST_OTP_ID)));
         final User expectedUser = User.builder().build();
         when(userRepository.create(domainUser)).thenReturn(expectedUser);
 
@@ -666,6 +683,72 @@ public class UserServiceTest {
                 .active(Boolean.TRUE).mobileNumber("9988776655").tenantId("tenantId").otpReference("12312")
                 .password("P@ssw0rd").roles(Collections.singleton(Role.builder().code("roleCode1").build()))
                 .accountLocked(false).otpValidationMandatory(otpValidationMandatory).build();
+    }
+
+    // ── Only the latest OTP sent to a mobile number is accepted ─────────────────────────────────────────────────
+
+    @Test
+    public void validateOtp_withTheLatestOtp_isAccepted_afterCheckingItIsTheLatest() {
+        when(otpRepository.validateOtp(any(OtpValidateRequest.class)))
+                .thenReturn(Optional.of(validatedOtp(RESENT_OTP_ID)));
+
+        assertEquals(Boolean.TRUE, userService.validateOtp(otpUser()));
+
+        verify(latestOtpValidator).validate("9999999999", "mh.mumbai", RESENT_OTP_ID);
+    }
+
+    @Test
+    public void validateOtp_whenEgovOtpValidatesNoToken_isFalse_withoutTheLatestCheck() {
+        when(otpRepository.validateOtp(any(OtpValidateRequest.class)))
+                .thenReturn(Optional.<org.egov.user.persistence.dto.Otp>empty());
+
+        assertEquals(Boolean.FALSE, userService.validateOtp(otpUser()));
+
+        verifyZeroInteractions(latestOtpValidator);
+    }
+
+    @Test
+    public void updatePasswordForNonLoggedInUser_withOtpSupersededByAResend_doesNotChangeThePassword() {
+        // "Resend OTP": egov-otp still accepts the first OTP, but a newer one has been sent since.
+        OtpTokenRepository otpTokenRepository = mock(OtpTokenRepository.class);
+        when(otpTokenRepository.findLatestOtpId("9999999999", "mh.mumbai")).thenReturn(Optional.of(RESENT_OTP_ID));
+        when(otpTokenRepository.otpExists(FIRST_OTP_ID)).thenReturn(true);
+        userService = new UserService(userRepository, otpRepository, fileRepository, passwordEncoder,
+                encryptionDecryptionUtil, tokenStore, DEFAULT_PASSWORD_EXPIRY_IN_DAYS, false, false, pwdRegex,
+                pwdMaxLength, pwdMinLength, addressRepository, new LatestOtpValidator(otpTokenRepository));
+        RequestInfo requestInfo = getValidRequestInfo();
+        User employee = otpUser();
+        when(userRepository.findAll(any(UserSearchCriteria.class))).thenReturn(Collections.singletonList(employee));
+        when(encryptionDecryptionUtil.decryptObject(employee, "User", User.class, requestInfo)).thenReturn(employee);
+        when(otpRepository.validateOtp(any(OtpValidateRequest.class)))
+                .thenReturn(Optional.of(validatedOtp(FIRST_OTP_ID)));
+        // So that, were the OTP accepted, the password update would go through.
+        when(encryptionDecryptionUtil.encryptObject(employee, "User", User.class)).thenReturn(employee);
+        when(passwordEncoder.encode(anyString())).thenReturn("hashed-password");
+        NonLoggedInUserUpdatePasswordRequest request = NonLoggedInUserUpdatePasswordRequest.builder()
+                .userName("EMP001").tenantId("mh.mumbai").type(UserType.EMPLOYEE).otpReference("123456")
+                .newPassword("Bmc@2026").build();
+
+        try {
+            userService.updatePasswordForNonLoggedInUser(request, requestInfo);
+            org.junit.Assert.fail("expected the superseded OTP to be rejected");
+        } catch (ServiceCallException expected) {
+            // rejected exactly like a wrong OTP
+        }
+
+        verify(userRepository, never()).update(any(User.class), any(User.class), anyLong(), anyString());
+    }
+
+    private static User otpUser() {
+        return User.builder().id(1L).uuid("employee-uuid").username("EMP001").mobileNumber("9999999999")
+                .tenantId("mh.mumbai")
+                .type(UserType.EMPLOYEE).otpReference("123456").build();
+    }
+
+    /** egov-otp's answer to a successful validation: the token it matched. */
+    private static org.egov.user.persistence.dto.Otp validatedOtp(String tokenId) {
+        return org.egov.user.persistence.dto.Otp.builder().validationSuccessful(true).uuid(tokenId)
+                .identity("9999999999").tenantId("mh.mumbai").build();
     }
 
     private OtpValidationRequest getExpectedRequest() {
