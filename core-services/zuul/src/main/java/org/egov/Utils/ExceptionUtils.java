@@ -19,6 +19,9 @@ import java.util.List;
 public class ExceptionUtils {
     private static final Logger logger = LoggerFactory.getLogger(ExceptionUtils.class);
     private static final String SEND_ERROR_FILTER_RAN = "sendErrorFilter.ran";
+    private static final String INVALID_ACCESS_TOKEN_EXCEPTION = "InvalidAccessTokenException";
+    private static final String INVALID_ACCESS_TOKEN_DESCRIPTION =
+        "The access token is invalid or has expired. Please log in again.";
 
     private static String getObjectJSONString(Object obj) throws JsonProcessingException {
         return new ObjectMapper().writeValueAsString(obj);
@@ -155,6 +158,11 @@ public class ExceptionUtils {
                     _setExceptionBody(HttpStatus.UNAUTHORIZED, existingResponse);
                 else
                     _setExceptionBody(((HttpClientErrorException) e).getStatusCode(), existingResponse);
+            } else if (isInvalidAccessTokenError(e)) {
+                // The UIs log the user out only when an error names InvalidAccessTokenException in its message, so
+                // that is stated explicitly instead of relying on egov-user's body, which carries it only as the code.
+                _setExceptionBody(HttpStatus.UNAUTHORIZED, getErrorInfoObject(INVALID_ACCESS_TOKEN_EXCEPTION,
+                    INVALID_ACCESS_TOKEN_EXCEPTION, INVALID_ACCESS_TOKEN_DESCRIPTION));
             } else if (exceptionName.equalsIgnoreCase("InvalidAccessTokenException")) {
                 _setExceptionBody(HttpStatus.UNAUTHORIZED, getErrorInfoObject(exceptionName, exceptionMessage, exceptionMessage));
             } else if (exceptionName.equalsIgnoreCase("RateLimitExceededException")) {
@@ -170,5 +178,14 @@ public class ExceptionUtils {
         } catch (Exception e1) {
             logger.error("Exception while raising error filter exception: " + e1.getMessage());
         }
+    }
+
+    /**
+     * RestTemplate throws status-specific subclasses (e.g. {@code HttpClientErrorException.BadRequest} for egov-user's
+     * 400 on a revoked token), whose simple names never match the name-based HttpClientErrorException branch.
+     */
+    private static boolean isInvalidAccessTokenError(Throwable e) {
+        return e instanceof HttpClientErrorException
+            && ((HttpClientErrorException) e).getResponseBodyAsString().contains(INVALID_ACCESS_TOKEN_EXCEPTION);
     }
 }
