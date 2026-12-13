@@ -2231,19 +2231,35 @@ String configuredCoinGl() {
 
 private volatile Map<String, String> fourSeriesByRevenueGlCache;
 private volatile long fourSeriesByRevenueGlLoadedAt;
+/** True while the cache holds a fallback kept after a FAILED read, which is retried sooner. */
+private volatile boolean fourSeriesByRevenueGlStale;
 private static final long FOUR_SERIES_CACHE_TTL_MS = 600_000L;
+/**
+ * How soon a failed read is tried again. Not on every call: a read that fails because the connection pool is
+ * exhausted waits out the pool's connection timeout (30 s by default) first, and a demand calls this once per
+ * line, so retrying each time would stall a whole demand. One attempt per minute at most.
+ */
+private static final long FOUR_SERIES_RETRY_AFTER_FAILURE_MS = 60_000L;
 
 /**
  * {@code tax_head_code|series-1 gl_code -> series-4 gl_code}, from the GL master. Both series share
  * the (head, treatment) key. Cached for ten minutes, like emarket-v1's copy of the same master.
- * Empty, never an exception, when the table or its gl_series column is unavailable: the line then
- * posts on {@link #missingFourSeriesGl}, which the FI screen flags.
+ *
+ * <p>When the read fails, the last map read successfully is kept (the master changes very rarely) and the read is
+ * retried after {@link #FOUR_SERIES_RETRY_AFTER_FAILURE_MS}. Before 11-12-2026 a single failure replaced the cache
+ * with an EMPTY map for the full ten minutes, so every unstamped line in that window posted its receivable on its
+ * own revenue GL (UAT 10-12-2026 14:21-14:27, licence 5000004423: eight penalty documents Dr and Cr 140409942).
+ * Only when no read has ever succeeded is the result empty — the line then posts on its own GL or
+ * {@link #missingFourSeriesGl}, exactly as before — and that empty result is retried after the same short delay.
+ * Never an exception.
  */
 private Map<String, String> fourSeriesByRevenueGl() {
     Map<String, String> cached = fourSeriesByRevenueGlCache;
-    if (cached != null && System.currentTimeMillis() - fourSeriesByRevenueGlLoadedAt < FOUR_SERIES_CACHE_TTL_MS)
+    long ttl = fourSeriesByRevenueGlStale ? FOUR_SERIES_RETRY_AFTER_FAILURE_MS : FOUR_SERIES_CACHE_TTL_MS;
+    if (cached != null && System.currentTimeMillis() - fourSeriesByRevenueGlLoadedAt < ttl)
         return cached;
     Map<String, String> loaded = new HashMap<>();
+    boolean failed = false;
     if (jdbcTemplate != null && jdbcTemplate.getDataSource() != null) {
         // On a connection of its own, NOT the caller's: this runs inside save()'s transaction, and a
         // failed statement there (e.g. a database without the gl_series column) would abort the
@@ -2264,12 +2280,28 @@ private Map<String, String> fourSeriesByRevenueGl() {
                     loaded.put(head + "|" + gl1.trim(), gl4.trim());
             }
         } catch (java.sql.SQLException | RuntimeException e) {
-            log.warn("4-Series GL lookup unavailable; unstamped lines post on {}: {}", missingFourSeriesGl, e.getMessage());
+            failed = true;
             loaded.clear();
+            if (cached != null && !cached.isEmpty())
+                log.error("4-Series GL lookup failed; keeping the last GL master read ({} entries), retrying in {} s: {}",
+                        cached.size(), FOUR_SERIES_RETRY_AFTER_FAILURE_MS / 1000, e.getMessage());
+            else
+                log.error("4-Series GL lookup failed and no earlier read exists; unstamped lines post on their own GL"
+                        + " or {} until it succeeds (retry in {} s): {}", missingFourSeriesGl,
+                        FOUR_SERIES_RETRY_AFTER_FAILURE_MS / 1000, e.getMessage());
         }
+    }
+    if (failed) {
+        // Keep the last good map; only when there is none, fall back to the empty one. Either way retry soon.
+        Map<String, String> kept = cached != null && !cached.isEmpty() ? cached : loaded;
+        fourSeriesByRevenueGlCache = kept;
+        fourSeriesByRevenueGlLoadedAt = System.currentTimeMillis();
+        fourSeriesByRevenueGlStale = true;
+        return kept;
     }
     fourSeriesByRevenueGlCache = loaded;
     fourSeriesByRevenueGlLoadedAt = System.currentTimeMillis();
+    fourSeriesByRevenueGlStale = false;
     return loaded;
 }
 
